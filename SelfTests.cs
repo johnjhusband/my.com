@@ -85,6 +85,7 @@ internal static class SelfTests
                 CheckConversationView(tests);
                 CheckGreeting(tests);
                 CheckUpdateValidation(testRoot, tests);
+                CheckUpdateSafety(tests);
                 CheckClipboardImages(tests);
                 CheckComposer(testRoot, tests);
                 CheckVoice(testRoot, tests);
@@ -464,6 +465,41 @@ internal static class SelfTests
             Directory.Delete(stage);
             Directory.Delete(updates);
         }
+    }
+
+    private static void CheckUpdateSafety(List<string> tests)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), "myDot-safety-" + Guid.NewGuid());
+        var updates = Path.Combine(temp, "data", "updates");
+        var good = Path.Combine(updates, "known-good");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(good, "v0.1.0-a"));
+            Directory.CreateDirectory(Path.Combine(good, "v0.2.0-b"));
+            Directory.CreateDirectory(Path.Combine(good, "v0.3.0-c"));
+            File.WriteAllText(Path.Combine(good, "v0.1.0-a.json"), "{\"version\":\"0.1.0\",\"savedAt\":\"2026-01-01T00:00:00Z\",\"verified\":true}");
+            File.WriteAllText(Path.Combine(good, "v0.2.0-b.json"), "{\"version\":\"0.2.0\",\"savedAt\":\"2026-02-01T00:00:00Z\",\"verified\":true}");
+            File.WriteAllText(Path.Combine(good, "v0.3.0-c.json"), "{\"version\":\"0.3.0\",\"savedAt\":\"2026-03-01T00:00:00Z\",\"verified\":false}");
+            File.WriteAllText(Path.Combine(good, "orphan.json"), "{\"version\":\"9.9.9\",\"savedAt\":\"2026-04-01T00:00:00Z\"}");
+            if (UpdateSafety.KnownGood(temp).Count != 3) throw new Exception("Known-good listing wrong (orphan sidecar must be ignored).");
+            if (UpdateSafety.Previous(temp, "0.4.0")?.Version != "0.2.0") throw new Exception("Rollback target should be the newest verified copy.");
+            if (UpdateSafety.Previous(temp, "0.2.0")?.Version != "0.1.0") throw new Exception("Rollback target must not be the running version.");
+            if (UpdateSafety.IsBlocked(temp, "0.4.0")) throw new Exception("Nothing should be blocked yet.");
+            File.WriteAllText(Path.Combine(updates, "blocked-versions.json"), "{\"versions\":[{\"version\":\"0.4.0\",\"reason\":\"x\"}]}");
+            if (!UpdateSafety.IsBlocked(temp, "0.4.0") || UpdateSafety.IsBlocked(temp, "0.4.1")) throw new Exception("Blocked-version lookup wrong.");
+            if (UpdateSafety.ShouldReportHealthy(false, true, true) || UpdateSafety.ShouldReportHealthy(true, false, true) ||
+                UpdateSafety.ShouldReportHealthy(true, true, false) || !UpdateSafety.ShouldReportHealthy(true, true, true))
+                throw new Exception("Healthy needs UI, runtime and listening state.");
+            UpdateSafety.WriteHealthy(temp, "0.4.1");
+            using (var marker = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(updates, "healthy.json"))))
+                if (marker.RootElement.GetProperty("version").GetString() != "0.4.1" || marker.RootElement.GetProperty("pid").GetInt32() != Environment.ProcessId)
+                    throw new Exception("Healthy marker content wrong.");
+            File.WriteAllText(Path.Combine(updates, "rollback-notice.json"), "{\"text\":\"Update to v0.4.1 failed.\\nv0.2.0 is back.\"}");
+            if (UpdateSafety.TakeNotice(temp) != "Update to v0.4.1 failed. v0.2.0 is back." || UpdateSafety.TakeNotice(temp) != null)
+                throw new Exception("Rollback notice must be one line and shown once.");
+            tests.Add("Update safety: known-good listing/rollback target, blocked versions, healthy-marker gate and one-time rollback notice (temp folder; no microphone).");
+        }
+        finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
     }
 
     private static void CheckGain(List<string> tests)

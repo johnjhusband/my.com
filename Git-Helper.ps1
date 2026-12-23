@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location $root
 
-function Git { & git @args; if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" } }
+function Git { & git.exe @args; if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" } }
 
 function Save-Checkpoint([string]$msg) {
   # Stage tracked changes and new files; .gitignore keeps data\, app\, bin, obj, keys and settings out.

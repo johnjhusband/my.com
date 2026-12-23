@@ -33,6 +33,9 @@ git switch main                                          # return from an in-pla
 
 See `CONTRIBUTING.md` for the worker release flow.
 
+## Rollback after a bad update
+
+Each update keeps the previous app as a known-good copy under `data\updates\known-good` (newest 3). A watchdog in `runtime\apply-update.ps1` rolls back automatically if a new version does not report healthy within 120 s, crashes or hangs, or crashes 3 times in 5 minutes, and blocks that version. If myDot will not start, double-click `Rollback-MyDot.cmd` (or run `.\Rollback-MyDot.ps1 -List` / `-Latest` / `-Version 0.15.0`). When it runs, use Settings > Roll back to previous version. `-Unblock <version>` allows a blocked version again. Only `app\` and `data\updates\` are touched.
 ## Privacy
 
 Listening logs, conversation history, encryption/DPAPI key material, inbox, worker workspaces, voices, models, TTS environments and settings files live under `data\` and are **local only**. They are git-ignored and are never part of this repository.

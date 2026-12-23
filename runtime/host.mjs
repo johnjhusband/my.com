@@ -63,7 +63,7 @@ for (const name of Object.keys(environment))
 const client = new CopilotClient({
   workingDirectory: root,
   baseDirectory: join(data, "copilot"),
-  gitHubToken: execFileSync("gh", ["auth", "token", "--hostname", "github.com"], { encoding: "utf8", windowsHide: true }).trim(),
+  gitHubToken: execFileSync("gh", ["auth", "token", "--hostname", "github.com", "--user", "jhusband_microsoft"], { encoding: "utf8", windowsHide: true }).trim(),
   logLevel: "error", env: environment
 });
 const human = { source: "human_response", responseCapability: "interactive", surface: "sdk", outcome: "prompted_user" };

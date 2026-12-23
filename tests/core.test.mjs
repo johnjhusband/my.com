@@ -18,6 +18,9 @@ test("supervisor prompt names Cortana and keeps myDot", () => {
   const p = supervisorPrompt("", root);
   assert.match(p, /Cortana/);
   assert.match(p, /answer to both/);
+  assert.match(p, /STANDING RULE - NEVER TELL JOHN WHAT TO DO/);
+  assert.match(p, /never end a reply with an offer or a request for him to act/);
+  assert.match(p, /no apology, no praise, never say "you are right"/);
   assert.match(p, /myDot/);
 });
 

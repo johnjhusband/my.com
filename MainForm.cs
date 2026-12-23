@@ -61,7 +61,7 @@ internal sealed partial class MainForm : Form
     private readonly System.Windows.Forms.Timer recordingLimit = new() { Interval = 600000 };
     private readonly System.Windows.Forms.Timer gainMonitor = new() { Interval = 150 };
     private readonly System.Windows.Forms.Timer health = new() { Interval = 3000 };
-    private bool greeted, ready, transitioning, transcribing, exiting, shutdownComplete, preparingSpeech;
+    private bool greeted, ready, transitioning, transcribing, exiting, shutdownComplete, preparingSpeech, shownOnce, healthyReported;
     private long? lastRecognitionMilliseconds;
     private CancellationTokenSource? utterance;
     private uint modifiers = 3, key = (uint)Keys.Space;
@@ -191,6 +191,7 @@ internal sealed partial class MainForm : Form
             }
             catch (Exception e) { Append("Windows sign-in", $"Automatic opening could not be configured: {e.Message}"); }
             health.Start();
+            shownOnce = true;
             SaveHealth();
             try { runtime.Start(); } catch (Exception e) { Append("Runtime", e.Message); }
             await PrepareSpeechAsync();
@@ -262,6 +263,7 @@ internal sealed partial class MainForm : Form
             Process.Start(new ProcessStartInfo(Path.Combine(root, "SOURCE-PROMPT.md")) { UseShellExecute = true }));
         settingsMenu.Items.Add("Install validated pending update", null, async (_, _) =>
             await InstallUpdateAsync(Path.Combine(root, "data", "updates", "pending.json")));
+        settingsMenu.Items.Add("Roll back to previous version...", null, async (_, _) => await RollBackAsync());
         settingsMenu.Items.Add($"myDot {Application.ProductVersion.Split('+')[0]} - conversation and work resume automatically").Enabled = false;
         settingsMenu.Items.Add("Exit and pause unfinished work", null, (_, _) => Exit());
         settings.Click += (_, _) => settingsMenu.Show(settings, new Point(0, settings.Height));
@@ -829,13 +831,34 @@ internal sealed partial class MainForm : Form
     {
         var version = Application.ProductVersion.Split('+')[0];
         var marker = Path.Combine(root, "data", "last-version.txt");
+        var notice = UpdateSafety.TakeNotice(root);
+        if (notice != null) Append("Software update", notice);
         try
         {
             var previous = File.Exists(marker) ? File.ReadAllText(marker).Trim() : "";
-            if (previous.Length > 0 && previous != version) Append("Software update", $"Updated to v{version}");
+            if (notice == null && previous.Length > 0 && previous != version) Append("Software update", $"Updated to v{version}");
             if (previous != version) File.WriteAllText(marker, version);
         }
         catch (IOException) { }
+    }
+    private async Task RollBackAsync()
+    {
+        if (exiting || installingUpdate) return;
+        var current = Application.ProductVersion.Split('+')[0];
+        var previous = UpdateSafety.Previous(root, current);
+        if (previous == null) { Append("Software update", "No earlier known-good version is saved yet; one is kept each time an update installs."); return; }
+        var answer = MessageBox.Show(this,
+            $"Restore myDot v{previous.Version} (saved {previous.SavedAt.ToLocalTime():g}) and block v{current} from automatic reinstall?\n\nmyDot will close and reopen. Conversation, listening logs and settings are kept.",
+            "Roll back to previous version", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (answer != DialogResult.Yes) return;
+        installingUpdate = true;
+        try
+        {
+            UpdateSafety.LaunchRollback(root, previous.Version);
+            await Task.Yield();
+            Exit();
+        }
+        catch (Exception e) { installingUpdate = false; Append("Software update", $"Rollback was not started: {e.Message}"); }
     }
     private async Task InstallUpdateAsync(string manifest)
     {
@@ -856,6 +879,12 @@ internal sealed partial class MainForm : Form
         try
         {
             var version = SoftwareUpdate.Validate(root, manifest);
+            if (UpdateSafety.IsBlocked(root, version))
+            {
+                UpdateSafety.DiscardStaged(root, manifest);
+                Append("Software update", $"v{version} was rolled back earlier and is blocked, so the staged copy was discarded. Stage a new version number to try again.");
+                return;
+            }
             ShowUpdateStatus($"Installing {version} and reopening...");
             SoftwareUpdate.Launch(root, manifest);
             await Task.Yield();
@@ -1285,6 +1314,12 @@ internal sealed partial class MainForm : Form
     private void SaveHealth()
     {
         if (exiting) return;
+        // Tells the out-of-process watchdog (runtime\rollback-lib.ps1) that this build came up; without it a new build is rolled back.
+        if (!healthyReported && UpdateSafety.ShouldReportHealthy(shownOnce, ready, listening != null && listening.Initialised))
+        {
+            healthyReported = true;
+            UpdateSafety.WriteHealthy(root, Application.ProductVersion.Split('+')[0]);
+        }
         try
         {
             File.WriteAllText(Path.Combine(root, "data", "app-status.json"), JsonSerializer.Serialize(new

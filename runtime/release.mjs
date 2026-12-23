@@ -31,6 +31,9 @@ export async function stageRelease(root, progress, { signal, taskId } = {}) {
     const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
     const projectVersion = readFileSync(join(root, "MyDot.csproj"), "utf8").match(/<Version>([^<]+)<\/Version>/)?.[1];
     if (version !== projectVersion) throw new Error("C# and package release versions do not match.");
+    const blocked = (() => { try { return JSON.parse(readFileSync(join(updates, "blocked-versions.json"), "utf8")).versions ?? []; } catch { return []; } })();
+    if (blocked.some(entry => entry.version === version))
+      throw new Error(`Version ${version} was rolled back earlier and is blocked. Increase the version number before staging again.`);
     for (const file of readdirSync(join(root, "runtime")).filter(f => f.endsWith(".mjs")))
       await run(process.execPath, ["--check", join("runtime", file)], `Checking ${file}`);
     const tests = readdirSync(join(root, "tests")).filter(f => f.endsWith(".test.mjs")).map(f => join("tests", f));

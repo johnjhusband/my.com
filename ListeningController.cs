@@ -104,6 +104,8 @@ internal sealed class ListeningController : IDisposable
     public ListenState State { get { lock (sync) return state; } }
     public ListenStatusInfo Info { get { lock (sync) return new(state, Label(state), detail); } }
     public bool StreamOpen { get { lock (sync) return capture != null; } }
+    // True once Reconcile has decided the first listening state (used by the post-update health check).
+    public bool Initialised { get; private set; }
     public int QueueDepth { get { lock (queue) return queue.Count; } }
     public long Dropped => Interlocked.Read(ref dropped);
     public ListeningSettings Settings { get { lock (sync) return settings; } }
@@ -325,6 +327,7 @@ internal sealed class ListeningController : IDisposable
             var requestOpen = desired == ListenState.Listening && pendingText != null;
             if (requestOpen != lastRequestOpen) { lastRequestOpen = requestOpen; changed = true; }
             state = desired; detail = why;
+            Initialised = true;
             if (disposed) return;
         }
         if (toClose != null) CloseCapture(toClose);

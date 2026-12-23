@@ -12,10 +12,15 @@ internal static class ConversationView
 {
     internal const int LongChars = 800, LongLines = 12, SummaryChars = 150;
 
-    // Step-by-step updater lines never appear in the Conversation; only a failure or the post-relaunch "Updated to" do.
+    // Step-by-step updater lines never appear in the Conversation; only failures, rollbacks and the post-relaunch "Updated to" do.
+    private static readonly string[] VisibleUpdateNotices =
+    {
+        "Updated to ", "Update was not installed", "Release validation failed", "Update to v", "Rolled back to ",
+        "Rollback ", "No earlier known-good", "Rollback was not started"
+    };
     internal static bool IsUpdateProgress(ConversationEntry e) => e.Who == "Software update" &&
-        !(e.Text.StartsWith("Updated to ", StringComparison.Ordinal) || e.Text.StartsWith("Update was not installed", StringComparison.Ordinal) ||
-          e.Text.StartsWith("Release validation failed", StringComparison.Ordinal));
+        !VisibleUpdateNotices.Any(prefix => e.Text.StartsWith(prefix, StringComparison.Ordinal)) &&
+        !(e.Text.StartsWith('v') && e.Text.Contains("was rolled back earlier and is blocked", StringComparison.Ordinal));
 
     private enum Turn { None, User, Startup, Worker, Recovery }
 
