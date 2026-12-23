@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS  Check-in / check-out helper for myDot source (git). Never touches data\.
-.EXAMPLE   .\Git-Helper.ps1 checkpoint "0.15.1: rollback support"
+.EXAMPLE   .\Git-Helper.ps1 checkpoint "0.15.1: rollback support"   # check in after EACH finished chunk of work, not daily
 .EXAMPLE   .\Git-Helper.ps1 list
 .EXAMPLE   .\Git-Helper.ps1 restore v0.14.1              # export source to a separate folder (default)
 .EXAMPLE   .\Git-Helper.ps1 restore v0.14.1 -InPlace     # safety checkpoint first, then switch working tree

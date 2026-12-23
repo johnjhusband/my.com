@@ -4,14 +4,14 @@
 1. Branch per release: `git switch -c release/0.15.1` (from `main`).
 2. Edit source; bump `<Version>` in `MyDot.csproj` and `version` in `package.json`.
 3. Build and test (`npm test`, Release build, `myDot.exe --self-test`).
-4. **Commit before staging**: `.\Git-Helper.ps1 checkpoint "0.15.1: <what changed>"`. Commit only your own files; never reformat, revert or delete another worker's work.
+4. **Check in after EACH finished chunk of work** (every implemented piece of code or worker task, not per day) and **always commit before staging**: `.\Git-Helper.ps1 checkpoint "0.15.1: <what changed>"`. Commit only your own files; never reformat, revert or delete another worker's work.
 5. Stage the release (`stage_mydot_release`).
 6. **Tag after install** once the app reports the new version: `.\Git-Helper.ps1 tag v0.15.1 "installed"`.
 7. Merge to `main` (`git switch main; git merge --ff-only release/0.15.1`) and push with `git push origin main --tags`.
 
 ## Rules
 - Never commit `data\`, `app\`, `bin\`, `obj\`, keys, tokens, settings, logs or conversations (`.gitignore` covers them); check `git status` before committing.
-- Never make the repository public or add a licence without John's decision.
+- The repository is public (John's decision); no licence file - all rights reserved. Do not add one without John's decision. Never commit personal data or local paths.
 - Checkpoint tags (`checkpoint/<timestamp>`) are cheap save points; version tags (`vX.Y.Z`) mean a shipped build.
 
 ## Checking out an older version (John)
