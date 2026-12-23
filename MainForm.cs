@@ -70,6 +70,23 @@ internal sealed partial class MainForm : Form
     private bool openRequested;
     private int activationCount;
     private bool supervisorBusy, installingUpdate;
+    private CopilotAuthSettings.Status? copilotAuth;
+    private Telemetry? telemetry;
+    // Numbers and state names only: never conversation text or transcripts.
+    private Dictionary<string, object?> TelemetryGauges()
+    {
+        var gauges = new Dictionary<string, object?>
+        {
+            ["conversationEntries"] = history.Entries.Count, ["conversationChars"] = history.TotalChars,
+            ["pendingRequests"] = history.Composer.Pending.Count, ["listeningState"] = listening.Info.State.ToString(),
+            ["listeningQueueDepth"] = listening.QueueDepth, ["speechReady"] = speech.Ready, ["speechProfile"] = speech.ActiveProfile?.Id,
+            ["supervisorBusy"] = supervisorBusy, ["runtimeReady"] = ready, ["workers"] = taskData.Count, ["microphoneOpen"] = recorder.IsOpen,
+            ["renderedItemLimit"] = visibleItems
+        };
+        if (runtime.ProcessId is int pid)
+            try { using var node = Process.GetProcessById(pid); gauges["runtimeWorkingSetMB"] = Math.Round(node.WorkingSet64 / 1048576.0, 1); } catch { }
+        return gauges;
+    }
     private string? waitingUpdate;
     private DateTime lastSeenUpdate;
 
@@ -95,6 +112,10 @@ internal sealed partial class MainForm : Form
         Icon = appIcon;
         Tag = "page";
         BuildLayout();
+        telemetry = new Telemetry(Path.Combine(root, "data", "telemetry"), action => { try { BeginInvoke(action); return true; } catch (InvalidOperationException) { return false; } });
+        telemetry.AttachUiThread();
+        Telemetry.Current = telemetry;
+        telemetry.Gauges = TelemetryGauges;
         RenderHistory();
         request.Text = history.Composer.Draft;
         request.TextChanged += (_, _) => history.SaveDraft(request.Text);
@@ -166,6 +187,7 @@ internal sealed partial class MainForm : Form
         };
         health.Tick += (_, _) =>
         {
+            using var tick = Telemetry.Op("health-timer");
             SaveHealth();
             var manifest = Path.Combine(root, "data", "updates", "pending.json");
             if (File.Exists(manifest) && File.GetLastWriteTimeUtc(manifest) != lastSeenUpdate)
@@ -191,6 +213,7 @@ internal sealed partial class MainForm : Form
             }
             catch (Exception e) { Append("Windows sign-in", $"Automatic opening could not be configured: {e.Message}"); }
             health.Start();
+            telemetry?.Start();
             shownOnce = true;
             SaveHealth();
             try { runtime.Start(); } catch (Exception e) { Append("Runtime", e.Message); }
@@ -230,6 +253,7 @@ internal sealed partial class MainForm : Form
         settingsMenu.Items.Add("Change listening shortcut...", null, (_, _) => ChangeHotkey());
         settingsMenu.Items.Add("Change stop-speaking shortcut...", null, (_, _) => ChangeStopHotkey());
         settingsMenu.Items.Add("Restart Copilot runtime", null, async (_, _) => await RestartRuntimeAsync());
+        settingsMenu.Items.Add("Copilot sign-in account (pinned)...", null, async (_, _) => await ChangePinnedLoginAsync());
         settingsMenu.Items.Add("Retry speech setup", null, async (_, _) => await PrepareSpeechAsync());
         settingsMenu.Items.Add("Voice settings (voice, speed, volume, test)...", null, (_, _) => ShowVoiceSettings());
         settingsMenu.Items.Add(new ToolStripSeparator());
@@ -259,6 +283,12 @@ internal sealed partial class MainForm : Form
             catch (Exception e) { Append("Worker approvals", e.Message); }
         };
         settingsMenu.Items.Add(allowAll);
+        settingsMenu.Items.Add("Open telemetry folder (hang and memory diagnostics)", null, (_, _) =>
+        {
+            var folder = Path.Combine(root, "data", "telemetry");
+            Directory.CreateDirectory(folder);
+            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
+        });
         settingsMenu.Items.Add("Open historical source prompt", null, (_, _) =>
             Process.Start(new ProcessStartInfo(Path.Combine(root, "SOURCE-PROMPT.md")) { UseShellExecute = true }));
         settingsMenu.Items.Add("Install validated pending update", null, async (_, _) =>
@@ -366,35 +396,62 @@ internal sealed partial class MainForm : Form
     {
         AppTheme.Apply(control);
     }
-    private void OnUi(Action action)
+    private void OnUi(Action action, [System.Runtime.CompilerServices.CallerMemberName] string caller = "")
     {
         if (IsDisposed || Disposing) return;
-        if (InvokeRequired) { try { BeginInvoke(action); } catch (InvalidOperationException) { } }
-        else action();
+        if (InvokeRequired) { try { BeginInvoke(() => { using var _ = Telemetry.Op("ui:" + caller); action(); }); } catch (InvalidOperationException) { } }
+        else { using var _ = Telemetry.Op("ui:" + caller); action(); }
     }
     private bool Append(string who, string text, string? id = null, DateTimeOffset? timestamp = null)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
-        if (!history.Add(who, text, id, timestamp)) return false;
+        bool added;
+        using (Telemetry.Op("conversation-store-add")) added = history.Add(who, text, id, timestamp);
+        if (!added) return false;
         RenderHistory();
         return true;
     }
+    private const int RenderPage = 150;
+    private int visibleItems = RenderPage;
+    private const string ShowEarlierId = "\u0000show-earlier";
+    private Font? renderBold, renderBig;
     private void RenderHistory(bool jumpToLatest = false)
     {
-        var items = ConversationView.Build(history.Entries, hideDetails, expandedEntries, history.Composer.HeardIds.ToHashSet());
+        using var _ = Telemetry.Op("render-conversation");
+        var all = ConversationView.Build(history.Entries, hideDetails, expandedEntries, history.Composer.HeardIds.ToHashSet());
+        // Only the newest items are drawn; rendering every entry made each new message cost O(history).
+        var hidden = 0;
+        var items = all;
+        if (all.Count > visibleItems)
+        {
+            var from = all.Count - visibleItems;
+            while (from < all.Count && all[from].Kind != ViewKind.TurnHeader) from++;
+            if (from >= all.Count) from = all.Count - visibleItems;
+            hidden = from; items = all.GetRange(from, all.Count - from);
+        }
         var latest = items.FirstOrDefault(i => i.Latest);
         var keepTop = conversation.TextLength > 0 ? conversation.GetCharIndexFromPosition(new Point(2, 2)) : 0;
         var newReply = latest is not null && latest.EntryId != lastLatestId;
         SendMessage(conversation.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW off
+        renderBold = new Font(conversation.Font, FontStyle.Bold);
+        renderBig = new Font(conversation.Font.FontFamily, conversation.Font.Size + 1.5f, FontStyle.Bold);
         try
         {
             conversation.Clear();
             toggleRanges.Clear();
             latestStart = -1;
+            if (hidden > 0)
+            {
+                var start = conversation.TextLength;
+                conversation.SelectionColor = AppTheme.Muted; conversation.SelectionFont = renderBold;
+                conversation.AppendText($"[+] {hidden:N0} earlier items are not shown (click to show {Math.Min(RenderPage, hidden):N0} more)\n");
+                toggleRanges.Add((start, conversation.TextLength, ShowEarlierId));
+            }
             foreach (var item in items) RenderItem(item);
         }
         finally
         {
+            renderBold.Dispose(); renderBig.Dispose(); renderBold = renderBig = null;
             SendMessage(conversation.Handle, 0x000B, (IntPtr)1, IntPtr.Zero);
             conversation.Invalidate();
         }
@@ -421,8 +478,8 @@ internal sealed partial class MainForm : Form
     {
         var local = item.Time.LocalDateTime;
         var time = local.Date == DateTime.Today ? local.ToString("t") : local.ToString("g");
-        using var bold = new Font(conversation.Font, FontStyle.Bold);
-        using var big = new Font(conversation.Font.FontFamily, conversation.Font.Size + 1.5f, FontStyle.Bold);
+        using var itemScope = Telemetry.Op("render-item");
+        var bold = renderBold!; var big = renderBig!;
         void Write(string text, Color fore, Color back, Font font)
         {
             conversation.SelectionStart = conversation.TextLength;
@@ -498,7 +555,8 @@ internal sealed partial class MainForm : Form
         foreach (var (start, end, id) in toggleRanges)
             if (index >= start && index < end)
             {
-                if (!expandedEntries.Remove(id)) expandedEntries.Add(id);
+                if (id == ShowEarlierId) visibleItems += RenderPage;
+                else if (!expandedEntries.Remove(id)) expandedEntries.Add(id);
                 RenderHistory();
                 return;
             }
@@ -720,6 +778,7 @@ internal sealed partial class MainForm : Form
     private void Receive(JsonElement message)
     {
         var type = message.GetProperty("type").GetString();
+        using var receiveScope = Telemetry.Op("bridge-message:" + type);
         switch (type)
         {
             case "ready":
@@ -740,6 +799,11 @@ internal sealed partial class MainForm : Form
                 RenderHistory();
                 break;
             case "status": runtimeStatus.Text = message.GetProperty("text").GetString(); break;
+            case "slow-call": telemetry?.SlowCall($"host-app-call:{message.GetProperty("kind").GetString()}:{message.GetProperty("action").GetString()}", message.GetProperty("ms").GetDouble()); break;
+            case "auth":
+                copilotAuth = CopilotAuthSettings.Parse(message);
+                if (copilotAuth is { Ok: false } bad) Append("Copilot sign-in", bad.Message);
+                break;
             case "tasks-removed":
                 foreach (var removed in message.GetProperty("ids").EnumerateArray())
                 {
@@ -916,7 +980,7 @@ internal sealed partial class MainForm : Form
         tasks.Items.Clear();
         foreach (var task in taskData.Values.ToArray()) ApplyTaskRow(task);
         tasks.EndUpdate();
-        if (keep != null && tasks.Items.ContainsKey(keep)) tasks.Items[keep].Selected = true;
+        if (keep != null && tasks.Items.ContainsKey(keep)) tasks.Items[keep]!.Selected = true;
         else if (tasks.Items.Count > 0) tasks.Items[0].Selected = true;
         else { detail.Text = ""; feed.Text = ""; }
         workersPage.Text = $"Workers ({tasks.Items.Count}{(tasks.Items.Count != taskData.Count ? $" of {taskData.Count}" : "")})";
@@ -950,7 +1014,7 @@ internal sealed partial class MainForm : Form
         taskData[id] = task.Clone();
         ApplyTaskRow(taskData[id]);
         workersPage.Text = $"Workers ({tasks.Items.Count}{(tasks.Items.Count != taskData.Count ? $" of {taskData.Count}" : "")})";
-        if (tasks.SelectedItems.Count == 0 && tasks.Items.ContainsKey(id)) tasks.Items[id].Selected = true;
+        if (tasks.SelectedItems.Count == 0 && tasks.Items.ContainsKey(id)) tasks.Items[id]!.Selected = true;
         if (SelectedId() == id) RefreshDetail();
     }
     private string? SelectedId() => tasks.SelectedItems.Count > 0 ? tasks.SelectedItems[0].Name : null;
@@ -965,7 +1029,8 @@ internal sealed partial class MainForm : Form
         lastActivity[id] = stamp;
         if (live && SelectedId() == id)
         {
-            feed.AppendText((feed.TextLength > 0 ? "\r\n" : "") + line);
+            if (feed.TextLength > 60000) RefreshFeed();
+            else feed.AppendText((feed.TextLength > 0 ? "\r\n" : "") + line);
         }
     }
     private void RefreshFeed()
@@ -1292,6 +1357,19 @@ internal sealed partial class MainForm : Form
         try { await runtime.DisposeAsync(); runtime.Start(); }
         catch (Exception e) { Append("Runtime", e.Message); }
     }
+    private async Task ChangePinnedLoginAsync()
+    {
+        using var dialog = new Form { Text = "Copilot sign-in account", Width = 520, Height = 190, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var label = new Label { Text = "GitHub account myDot's Copilot sign-in is pinned to (independent of gh's active account):", Dock = DockStyle.Top, Height = 44, Padding = new Padding(8) };
+        var box = new TextBox { Text = CopilotAuthSettings.Load(root), Dock = DockStyle.Top, AccessibleName = "Pinned GitHub login" };
+        var ok = new Button { Text = "Save and restart runtime", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 36 };
+        dialog.Controls.Add(ok); dialog.Controls.Add(box); dialog.Controls.Add(label);
+        dialog.AcceptButton = ok;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try { CopilotAuthSettings.Save(root, box.Text.Trim()); }
+        catch (Exception e) { Append("Settings", e.Message); return; }
+        await RestartRuntimeAsync();
+    }
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
@@ -1315,14 +1393,15 @@ internal sealed partial class MainForm : Form
     {
         if (exiting) return;
         // Tells the out-of-process watchdog (runtime\rollback-lib.ps1) that this build came up; without it a new build is rolled back.
-        if (!healthyReported && UpdateSafety.ShouldReportHealthy(shownOnce, ready, listening != null && listening.Initialised))
+        if (!healthyReported && UpdateSafety.ShouldReportHealthy(shownOnce, ready, listening.Initialised))
         {
             healthyReported = true;
             UpdateSafety.WriteHealthy(root, Application.ProductVersion.Split('+')[0]);
         }
         try
         {
-            File.WriteAllText(Path.Combine(root, "data", "app-status.json"), JsonSerializer.Serialize(new
+            using var healthScope = Telemetry.Op("status-write");
+            var status = new
             {
                 pid = Environment.ProcessId, timestamp = DateTimeOffset.UtcNow, microphoneOpen = recorder.IsOpen,
                 transcribing, speechReady = speech.Ready, speechProfile = speech.ActiveProfile?.Id,
@@ -1332,8 +1411,13 @@ internal sealed partial class MainForm : Form
                 windowState = WindowState.ToString(), windowWidth = Width, windowHeight = Height,
                 windowVisible = Visible, activationCount, conversationEntries = history.Entries.Count,
                 pendingRequests = history.Composer.Pending.Count, opensAtSignIn = StartupRegistration.Registered(root),
-                listening = listening.Info.State.ToString(), listeningLabel = ListeningController.Label(listening.Info.State), listeningStreamOpen = listening.StreamOpen
-            }));
+                listening = listening.Info.State.ToString(), listeningLabel = ListeningController.Label(listening.Info.State), listeningStreamOpen = listening.StreamOpen,
+                copilotAuth = new { pinnedLogin = copilotAuth?.Login ?? CopilotAuthSettings.Load(root), signedIn = copilotAuth?.Ok, status = copilotAuth?.Code ?? "pending" },
+                telemetry = telemetry?.Summary()
+            };
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(status);
+            var path = Path.Combine(root, "data", "app-status.json");
+            ConversationStore.Writer.Schedule(path, () => File.WriteAllBytes(path, bytes));
         }
         catch (IOException) { }
     }
@@ -1376,6 +1460,8 @@ internal sealed partial class MainForm : Form
         tray.Visible = false;
         await runtime.DisposeAsync();
         await speech.DisposeAsync();
+        telemetry?.Dispose(); Telemetry.Current = null;
+        ConversationStore.Writer.Flush();
         tray.Dispose();
         appIcon.Dispose();
         shutdownComplete = true;

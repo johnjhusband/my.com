@@ -14,6 +14,7 @@ internal sealed class RuntimeBridge : IAsyncDisposable
     public event Action<JsonElement>? Message;
     public event Action<string>? Failed;
     public bool IsRunning => process is { HasExited: false };
+    public int? ProcessId { get { try { return process is { HasExited: false } ? process.Id : null; } catch { return null; } } }
     public RuntimeBridge(string root) { this.root = root; }
 
     public void Start()
@@ -66,13 +67,14 @@ internal sealed class RuntimeBridge : IAsyncDisposable
     public async Task SendAsync(object command)
     {
         await writes.WaitAsync();
+        var clock = Stopwatch.StartNew();
         try
         {
             if (process == null || process.HasExited) throw new InvalidOperationException("Copilot runtime is not running.");
             await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(command));
             await process.StandardInput.FlushAsync();
         }
-        finally { writes.Release(); }
+        finally { writes.Release(); Telemetry.Current?.SlowCall("bridge-send", clock.Elapsed.TotalMilliseconds); }
     }
 
     public async ValueTask DisposeAsync()

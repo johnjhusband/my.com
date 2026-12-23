@@ -2,7 +2,7 @@ import { CopilotClient, createAttributedResult } from "@github/copilot-sdk";
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { loadPinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus } from "./auth.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { Ledger, Decisions, HARNESSES, TERMINAL, validateTitle, coordinatorConfig, allowAllDecision, enqueue, startupContractPath, startupPrompt, ContractProgress, taskListing, taskDetail } from "./core.mjs";
 import { workerProfile, isProjectSourceRead } from "./profile.mjs";
@@ -57,13 +57,18 @@ Restart/sign-in restores context and automatically reconciles eligible unfinishe
 Completed and cancelled tasks stay stopped. Push-to-talk dictation capture always starts closed; always-on listening follows the user's Listening mode and privacy state.
 Do not claim you have no source access or no memory; explain the actual delegated/persistent boundary.
 Do not call update_mydot for a question, suggestion, plan or a request to defer changes.`;
-const environment = { ...process.env };
+const environment = sanitizedEnvironment(process.env);
 for (const name of Object.keys(environment))
   if (/^(OPENAI_|ANTHROPIC_|COPILOT_PROVIDER|COPILOT_MODEL|COPILOT_CLI_PATH$)/i.test(name)) delete environment[name];
+// Copilot sign-in is pinned to one named account, independent of gh's active account. The token lives only in memory
+// and goes to the SDK/CLI child (and so to every worker session); it is never written to a file or log.
+const pinnedLogin = loadPinnedLogin(data);
+const pinned = resolvePinnedToken(pinnedLogin);
 const client = new CopilotClient({
   workingDirectory: root,
   baseDirectory: join(data, "copilot"),
-  gitHubToken: execFileSync("gh", ["auth", "token", "--hostname", "github.com", "--user", "jhusband_microsoft"], { encoding: "utf8", windowsHide: true }).trim(),
+  gitHubToken: pinned.ok ? pinned.token : undefined,
+  useLoggedInUser: false,
   logLevel: "error", env: environment
 });
 const human = { source: "human_response", responseCapability: "interactive", surface: "sdk", outcome: "prompted_user" };
@@ -76,9 +81,10 @@ const voiceCalls = new Map();
 function appCall(action, args = {}, kind = "voice") {
   if (closing) throw new Error("Shutting down.");
   const id = randomUUID();
+  const started = Date.now();
   return new Promise((resolveCall, rejectCall) => {
     const timer = setTimeout(() => { voiceCalls.delete(id); rejectCall(new Error("The app did not answer the request.")); }, 20000);
-    voiceCalls.set(id, { resolveCall, rejectCall, timer });
+    voiceCalls.set(id, { resolveCall, rejectCall, timer, started, kind, action });
     emit({ type: `${kind}-request`, id, action, args });
   });
 }
@@ -560,6 +566,7 @@ input.on("line", line => {
         const call = voiceCalls.get(command.id);
         if (!call) break;
         voiceCalls.delete(command.id); clearTimeout(call.timer);
+        emit({ type: "slow-call", kind: call.kind, action: call.action, ms: Date.now() - call.started });
         if (command.error) call.rejectCall(new Error(String(command.error))); else call.resolveCall(command.result);
         break;
       }
@@ -577,9 +584,12 @@ process.on("unhandledRejection", error => emit({ type: "error", text: errorText(
 try {
   status("Connecting to GitHub Copilot using existing sign-in…");
   emit({ type: "history", entries: continuity.history(data, root) });
+  if (!pinned.ok) { emit({ type: "auth", ...authStatus(pinned) }); throw new Error(pinned.message); }
   await client.start();
   const auth = await client.getAuthStatus();
-  if (!auth.isAuthenticated) throw new Error("GitHub Copilot is not signed in. Sign in with the installed Copilot CLI, then restart the runtime.");
+  const identity = checkIdentity(pinnedLogin, auth);
+  emit({ type: "auth", ...authStatus(identity) });
+  if (!identity.ok) throw new Error(identity.message);
   await getSupervisor();
   emit({ type: "ready", tasks: ledger.tasks, harnesses: HARNESSES, sessionId: supervisor.sessionId });
   for (const task of ledger.tasks) emit({ type: "activity-history", id: task.id, entries: activityLog.recent(task, 100) });
