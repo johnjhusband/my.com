@@ -11,7 +11,7 @@
 
 ## Rules
 - Never commit `data\`, `app\`, `bin\`, `obj\`, keys, tokens, settings, logs or conversations (`.gitignore` covers them); check `git status` before committing.
-- The repository is currently private (GitHub Enterprise Managed account policy blocks public); it is intended to go public later from a personal GitHub account once chosen. Never change visibility, and no licence file - all rights reserved; do not add one without John's decision. Never commit personal data or local paths. Never commit personal data or local paths.
+- The repository is public at https://github.com/johnjhusband/my.com (personal account). Never change visibility, and no licence file - all rights reserved; do not add one without John's decision. Never commit personal data or local paths. Never commit personal data or local paths.
 - Checkpoint tags (`checkpoint/<timestamp>`) are cheap save points; version tags (`vX.Y.Z`) mean a shipped build.
 
 ## Checking out an older version (John)
