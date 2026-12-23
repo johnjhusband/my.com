@@ -6,6 +6,11 @@ $directory = Join-Path $Root 'data\updates'
 $manifest = Join-Path $directory 'pending.json'
 $status = Join-Path $directory 'status.json'
 try {
+    # DO NOT REMOVE OR CHANGE THESE TWO LINES (guarded by tests\updater-guard.test.mjs and rollback-selftest Scenario 9).
+    # The updater inherits the app's working directory (app\); if it is not moved to the project root
+    # before the app folder is replaced, the updater itself locks the folder it is replacing.
+    Set-Location -LiteralPath $Root
+    [Environment]::CurrentDirectory = $Root
     $release = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
     $stage = [IO.Path]::GetFullPath($release.stage)
     $app = Join-Path $Root 'app'

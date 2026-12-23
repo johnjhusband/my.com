@@ -12,6 +12,7 @@
 ## Rules
 - Never commit `data\`, `app\`, `bin\`, `obj\`, keys, tokens, settings, logs or conversations (`.gitignore` covers them); check `git status` before committing.
 - The repository is public at https://github.com/johnjhusband/my.com (personal account). Never change visibility, and no licence file - all rights reserved; do not add one without John's decision. Never commit personal data or local paths. Never commit personal data or local paths.
+- Any change touching `runtime\apply-update.ps1`, `runtime\rollback-lib.ps1` or update staging must run `tests\rollback-selftest.ps1`, and Scenario 9 (the updater must not inherit the app directory) must pass before staging. Never remove the `Set-Location`/`[Environment]::CurrentDirectory` lines in `apply-update.ps1`; `tests\updater-guard.test.mjs` fails `npm test` if they or Scenario 9 are missing.
 - Checkpoint tags (`checkpoint/<timestamp>`) are cheap save points; version tags (`vX.Y.Z`) mean a shipped build.
 
 ## Checking out an older version (John)

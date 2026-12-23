@@ -183,6 +183,34 @@ try {
     $threw = $false
     try { Restore-KnownGood $r $entry } catch { $threw = $true }
     Expect ($threw -and (Get-Content (Join-Path $r 'app\version.txt') -Raw).Trim() -eq '0.16.1') 'tampered copy not restored; current app left in place'
+
+    Write-Host 'Scenario 9: updater inherits the application directory'
+    $r = New-Root 'working-directory'
+    New-FakeApp $r '0.16.0' 'healthy'
+    $stage = Join-Path $r ('data\updates\stage-' + [Guid]::NewGuid())
+    Copy-Item -LiteralPath (Join-Path $r 'app') -Destination $stage -Recurse
+    Set-Content -LiteralPath (Join-Path $stage 'version.txt') '0.16.1'
+    Write-Json (Join-Path $r 'data\updates\pending.json') ([pscustomobject]@{
+        root = $r; stage = $stage; version = '0.16.1'; files = @(Get-DirectoryFiles $stage)
+    })
+    Copy-Item -LiteralPath (Join-Path $Repo 'runtime\apply-update.ps1') -Destination (Join-Path $r 'runtime')
+    Add-Content -LiteralPath (Join-Path $r 'runtime\rollback-lib.ps1') -Value @'
+
+function Watch-Update {
+    param($Root, $Version, $Launch)
+    Write-Json (Join-Path $Root 'data\updates\status.json') @{ state = 'installed'; version = $Version }
+    return @{ result = 'stable' }
+}
+'@
+    $installer = Start-Process powershell.exe -WindowStyle Hidden -PassThru -Wait `
+        -WorkingDirectory (Join-Path $r 'app') `
+        -ArgumentList @('-NoProfile', '-File', ('"' + (Join-Path $r 'runtime\apply-update.ps1') + '"'),
+            '-Root', ('"' + $r + '"'), '-TargetPid', '2147483647')
+    Expect ($installer.ExitCode -eq 0) 'real updater succeeds when launched from the folder it replaces'
+    Expect ((Get-Content (Join-Path $r 'app\version.txt') -Raw).Trim() -eq '0.16.1') 'staged application replaces the old folder without a sharing violation'
+    Expect (-not (Test-Path (Join-Path $r 'data\updates\pending.json'))) 'successful update consumes the pending manifest'
+    Expect (@(Get-KnownGood $r).Count -eq 1 -and (Get-KnownGood $r)[0].version -eq '0.16.0') 'working-directory fix preserves the previous version'
+    Expect (Test-Sentinels $r) 'working-directory fix leaves conversation, listening log and keys untouched'
 }
 finally {
     foreach ($id in $global:procs) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
