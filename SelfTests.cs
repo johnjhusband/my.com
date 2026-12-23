@@ -89,6 +89,7 @@ internal static class SelfTests
                 CheckComposer(testRoot, tests);
                 CheckVoice(testRoot, tests);
         ListeningSelfTests.Run(testRoot, tests);
+                SherpaSelfTests.Run(root, tests);
             }
             finally
             {
@@ -123,15 +124,24 @@ internal static class SelfTests
         static void Expect(bool ok, string what) { if (!ok) throw new Exception("Voice text: " + what); }
         var reply = VoiceText.Clean("**COPILOT:** Done. See [the docs](https://example.com/x?token=abc) and C:\\Users\\example\\myDot\\Voice.cs.\n> quoted note\n```\nsecret code\n```\n| a | b |\n|---|---|\n| 1 | 2 |");
         Expect(!reply.Contains("COPILOT") && !reply.Contains("**") && !reply.Contains("http") && !reply.Contains("C:\\") && !reply.Contains('>') && !reply.Contains('|') && !reply.Contains("secret code"), $"markdown not stripped: {reply}");
-        Expect(reply.Contains("the docs") && reply.Contains("Voice dot cs") && reply.EndsWith(VoiceText.MoreOnScreen), $"content or summary suffix wrong: {reply}");
+        Expect(reply.Contains("the docs") && reply.Contains("Voice dot cs") && reply.Contains("quoted note") && reply.EndsWith("The code and the table are on screen."), $"content or code/table note wrong: {reply}");
         var secret = VoiceText.Clean("Key is ghp_abcdefghijklmnopqrstuvwxyz0123456789 and password=hunter2 ok");
-        Expect(!secret.Contains("ghp_") && !secret.Contains("hunter2") && secret.Contains("a secret value"), $"secret was spoken: {secret}");
+        Expect(!secret.Contains("ghp_") && !secret.Contains("hunter2") && secret.Contains("a secret value") && !secret.Contains("screen"), $"secret was spoken: {secret}");
         var list = VoiceText.Clean("Results:\n- one\n- two\n- three\n- four\n- five");
-        Expect(list.Contains("list of 5 items") && !list.Contains("three") && list.EndsWith(VoiceText.MoreOnScreen), $"long list not collapsed: {list}");
+        Expect(list.Contains("three.") && list.Contains("five.") && !list.Contains("list of") && !list.Contains("screen"), $"list items not spoken in full: {list}");
         var longText = VoiceText.Clean(string.Join(" ", Enumerable.Repeat("This is a sentence.", 60)));
-        Expect(longText.Length <= VoiceText.MaxSpoken + VoiceText.MoreOnScreen.Length + 1 && longText.EndsWith(VoiceText.MoreOnScreen), "long text not shortened");
-        Expect(VoiceText.Clean("```\ncode only\n```") == "" && VoiceText.Clean("  ") == "", "nothing speakable should be empty");
+        Expect(longText.Split("This is a sentence.").Length - 1 == 60 && !longText.Contains("screen"), "long text was shortened");
+        var chunks = VoiceText.Chunks(longText);
+        Expect(chunks.Count > 1 && chunks[0].Length <= VoiceText.FirstChunkChars && chunks.All(c => c.Length <= VoiceText.LaterChunkChars && c.EndsWith('.')) && string.Join(" ", chunks) == longText.Replace("\n", " "), "chunks lose or cut text");
+        var onlyLong = VoiceText.Chunks(string.Join(", ", Enumerable.Repeat("word", 400)) + ".");
+        Expect(onlyLong.All(c => c.Length <= VoiceText.LaterChunkChars) && string.Join(" ", onlyLong).Replace(", ", " ").Replace(",", "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Length == 400, "one huge sentence lost words");
+        Expect(VoiceText.Clean("```\ncode only\n```") == "The code is on screen." && VoiceText.Clean("  ") == "", "code-only reply should say so briefly");
         Expect(VoiceText.Clean("Edited /usr/local/app.log today.").Contains("app dot log"), "unix path not shortened");
+        // The 13:09 reply John heard cut off: quoted, bold labels, bullets, a trailing paragraph.
+        var real = VoiceText.Clean("> **COPILOT:** **Here is the plain version.**\n>\n> **What works now:**\n> - **Listening:** I'm listening and writing notes.\n> - **Greeting:** I say hello when I start up.\n>\n> **What's on its way:**\n> - **Better ears:** a worker is building a much better engine.\n>\n> **Not tested yet:** none of this has been tried with your real voice.");
+        Expect(!real.Contains("COPILOT") && !real.Contains('>') && !real.Contains('*') && real.Contains("Greeting: I say hello") && real.Contains("Better ears: a worker") && real.EndsWith("real voice.") && !real.Contains("screen"), $"structured reply not spoken in full: {real}");
+        var numbers = VoiceText.Clean("Release v0.14.2 is 50% done, build 9f3c2ab and id 94658550-1625-4a8d-b15b-f55636e233ee, see https://example.com/a.");
+        Expect(numbers.Contains("version 0.14.2") && numbers.Contains("50 percent") && numbers.Contains("an ID") && !numbers.Contains("9f3c2ab") && numbers.Contains("a link"), $"numbers or ids not made speakable: {numbers}");
         var voices = new List<VoiceChoice>
         {
             new("1", "Microsoft Zira", "en-US", false), new("2", "Microsoft Mark", "en-US", true),

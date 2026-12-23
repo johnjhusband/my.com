@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>myDot</AssemblyName>
-    <Version>0.14.1</Version>
+    <Version>0.15.0</Version>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -20,5 +20,13 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageReference Include="Whisper.net" Version="1.9.1" />
     <PackageReference Include="Whisper.net.Runtime" Version="1.9.1" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.4" />
   </ItemGroup>
+  <!-- sherpa-onnx bundles onnxruntime 1.28; the app already ships the newer onnxruntime for Foundry Local. Keep ONE onnxruntime.dll (the app's); sherpa runs on it (verified). -->
+  <Target Name="DropSherpaOnnxRuntime" AfterTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <_SherpaOrt Include="@(RuntimeCopyLocalItems)" Condition="'%(Filename)%(Extension)' == 'onnxruntime.dll' And $([System.String]::Copy('%(RuntimeCopyLocalItems.NuGetPackageId)').StartsWith('org.k2fsa'))" />
+      <RuntimeCopyLocalItems Remove="@(_SherpaOrt)" />
+    </ItemGroup>
+  </Target>
 </Project>

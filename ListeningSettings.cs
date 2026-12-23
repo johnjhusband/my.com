@@ -18,6 +18,7 @@ internal sealed class ListeningSettings
     public int PrivacyKey { get; set; } = (int)Keys.P;
     public DateTime? ConsentAcknowledgedUtc { get; set; }
     public int FollowUpSeconds { get; set; } = 30; // conversation window after a reply; 0 disables
+    public string Engine { get; set; } = "auto";   // "auto" = Parakeet with Whisper fallback; "whisper" = Whisper only
 
     // A wake request stays open while follow-on speech arrives with gaps shorter than this; 0 submits at once.
     public double RequestEndSeconds { get; set; } = 2.5;

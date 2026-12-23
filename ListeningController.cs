@@ -13,6 +13,8 @@ internal interface IListenTranscriber
 {
     bool Ready { get; }
     string Transcribe(string wavPath, CancellationToken token);
+    string Engine => "whisper";
+    string EngineDetail => "";
 }
 
 internal sealed class LocalSpeechTranscriber(LocalSpeech speech) : IListenTranscriber
@@ -679,6 +681,7 @@ internal sealed class ListeningController : IDisposable
                 modelLatencyMs = Math.Round(lastLatencyMs),
                 averageModelLatencyMs = Math.Round(avgLatencyMs),
                 speechReady = o.Transcriber.Ready,
+                engine = new { setting = settings.Engine, active = o.Transcriber.Engine, detail = o.Transcriber.EngineDetail },
                 meeting = new { detected = signal.Detected, app = signal.App, recording = signal.Recording.ToString(), policy = settings.MeetingPolicy.ToString(), decision = lastMeetingReason, evidence = signal.Evidence },
                 mic = new { blocks, silentBlocks, silentBlocksBeforeFirstSignal = silentAtStart, msToFirstSignal = firstSignalMs, gaps, maxGapMs = Math.Round(maxGapMs), deviceChanges, reopens, captureErrors, gainCorrections, lastError },
                 retentionDays = ListeningSettings.RetentionDays,

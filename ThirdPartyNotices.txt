@@ -35,3 +35,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+----------------------------------------------------------------------
+sherpa-onnx (org.k2fsa.sherpa.onnx) - Apache License 2.0 - https://github.com/k2-fsa/sherpa-onnx
+NVIDIA Parakeet-TDT-0.6B-v2 speech recognition model - CC-BY-4.0 - https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+Converted to ONNX int8 by the k2-fsa/sherpa-onnx project. Downloaded on first use into data\speech\sherpa; the archive SHA-256 is recorded in models.json.
+Silero VAD (MIT) and the sherpa-onnx keyword-spotting model are added in a later release; their notices will be listed here.

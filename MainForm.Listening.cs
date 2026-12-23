@@ -8,6 +8,7 @@ namespace MyDot;
 internal sealed partial class MainForm
 {
     private ListeningController listening = null!;
+    private SherpaTranscriber sherpa = null!;
     private readonly MeetingMonitor meeting = new();
     private readonly HotKey privacyHotkey = new(0x4D46);
     private readonly Panel listenBanner = new() { Dock = DockStyle.Top, Height = 50 };
@@ -33,6 +34,7 @@ internal sealed partial class MainForm
 
     private void CreateListening()
     {
+        sherpa = new SherpaTranscriber(root);
         listening = new ListeningController(new ListeningOptions
         {
             Directory = Path.Combine(root, "data", "listening"),
@@ -40,13 +42,14 @@ internal sealed partial class MainForm
             StatusPath = Path.Combine(root, "data", "listening-status.json"),
             OpenEndpoint = () => new MicrophoneEndpoint(),
             DefaultDeviceId = DefaultCaptureId,
-            Transcriber = new LocalSpeechTranscriber(speech),
+            Transcriber = new ListeningEngineTranscriber(new LocalSpeechTranscriber(speech), sherpa, () => listening?.Settings.Engine ?? ListeningEngineTranscriber.Auto),
             Meeting = meeting,
             AppSpeaking = () => voice.Speaking,
             Dictating = () => recorder.IsOpen || transitioning || transcribing || exiting,
             OnWake = text => OnUi(() => { _ = SendWakeRequestAsync(text); })
         });
-        listening.StateChanged += () => OnUi(UpdateListeningUi);
+        listening.StateChanged += () => { OnUi(UpdateListeningUi); StartParakeetIfWanted(); };
+        StartParakeetIfWanted();
         privacyHotkey.Pressed += () => OnUi(TogglePrivacyUi);
         flash.Tick += (_, _) =>
         {
@@ -55,6 +58,15 @@ internal sealed partial class MainForm
             listenBanner.BackColor = flashTicks % 2 == 0 ? Color.White : Color.FromArgb(255, 214, 0);
             listenLabel.BackColor = listenBanner.BackColor; listenLabel.ForeColor = Color.Black;
         };
+    }
+
+    // Downloads (first use only) and loads Parakeet in the background when the engine is Automatic. Never before the recording notice is acknowledged.
+    private void StartParakeetIfWanted()
+    {
+        var s = listening.Settings;
+        if (ListeningEngineTranscriber.Normalize(s.Engine) != ListeningEngineTranscriber.Auto || !s.Enabled || s.ConsentAcknowledgedUtc == null) return;
+        if (Environment.GetEnvironmentVariable("MYDOT_NO_PARAKEET") == "1") return;
+        _ = sherpa.EnsureLoadedAsync();
     }
 
     private Control BuildListenBanner()
@@ -294,7 +306,18 @@ internal sealed partial class MainForm
         var endLabel = new Label { Text = "Request end pause (seconds; 0 submits at once):", AutoSize = true, Margin = new Padding(3, 10, 3, 0) };
         var endPause = new NumericUpDown { Minimum = 0, Maximum = 30, DecimalPlaces = 1, Increment = 0.5M, Value = (decimal)Math.Clamp(s.RequestEndSeconds, 0, 30), Width = 90, AccessibleName = "Request end pause in seconds" };
         endPause.ValueChanged += (_, _) => listening.Configure(x => x.RequestEndSeconds = (double)endPause.Value);
-        foreach (var control in new Control[] { enabled, notice, resume, followLabel, follow, endLabel, endPause, new Label { Text = "In meetings:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) }, policy, shortcut, change, retention, keep, deleteToday, deleteAll, scope, status, close })
+        var engineLabel = new Label { Text = "Listening engine:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) };
+        var engine = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 460, AccessibleName = "Listening engine" };
+        engine.Items.AddRange(new object[] { "Automatic: Parakeet, falling back to Whisper (default)", "Whisper only" });
+        engine.SelectedIndex = ListeningEngineTranscriber.Normalize(s.Engine) == ListeningEngineTranscriber.WhisperOnly ? 1 : 0;
+        engine.SelectedIndexChanged += (_, _) =>
+        {
+            listening.Configure(x => x.Engine = engine.SelectedIndex == 1 ? ListeningEngineTranscriber.WhisperOnly : ListeningEngineTranscriber.Auto);
+            sherpa.ResetFailure();
+            StartParakeetIfWanted();
+        };
+        var attribution = new Label { AutoSize = true, MaximumSize = wide, Text = "About speech recognition: " + SherpaModel.Attribution + " Models are stored under data\\speech\\sherpa (SHA-256 recorded in models.json)." };
+        foreach (var control in new Control[] { enabled, notice, resume, engineLabel, engine, followLabel, follow, endLabel, endPause, new Label { Text = "In meetings:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) }, policy, shortcut, change, retention, keep, deleteToday, deleteAll, scope, attribution, status, close })
             flow.Controls.Add(control);
         dialog.Controls.Add(flow);
         dialog.AcceptButton = close;

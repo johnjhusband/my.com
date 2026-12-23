@@ -69,8 +69,12 @@ internal static class VoiceGreeting
 // Turns a Markdown supervisor reply into a short, safe thing to say aloud.
 internal static class VoiceText
 {
-    public const int MaxSpoken = 400;
-    public const string MoreOnScreen = "Full details are on screen.";
+    public const int FirstChunkChars = 180;
+    public const int LaterChunkChars = 600;
+
+    private static readonly Regex Guid = new(@"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", RegexOptions.Compiled);
+    private static readonly Regex HexId = new(@"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b", RegexOptions.Compiled);
+    private static readonly Regex Version = new(@"(?<!\bversion\s)\bv?(\d+(?:\.\d+){2,3})\b", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex[] Secrets =
     {
@@ -96,63 +100,89 @@ internal static class VoiceText
     private static readonly Regex Rule = new(@"^\s*([-*_=]\s*){3,}$", RegexOptions.Compiled);
     private static readonly Regex Emphasis = new(@"\*+|(?<!\w)_+|_+(?!\w)|~~", RegexOptions.Compiled);
 
-    public static string Clean(string? text, int max = MaxSpoken)
+    // Returns the COMPLETE reply as plain speakable prose, one paragraph or list item per line. Only code blocks and tables
+    // cannot be spoken; when present, one short sentence says so.
+    public static string Clean(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
-        var more = false;
+        bool code = false, table = false;
         text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        text = Regex.Replace(text, @"(?m)^[ \t]*(>[ \t]?)+", "");
         text = Label.Replace(text, "");
+        text = Guid.Replace(text, "an ID");
+        text = HexId.Replace(text, "an ID");
         foreach (var secret in Secrets)
-            text = secret.Replace(text, _ => { more = true; return "a secret value"; });
-        if (Fence.IsMatch(text)) { more = true; text = Fence.Replace(text, "\n"); }
+            text = secret.Replace(text, "a secret value");
+        if (Fence.IsMatch(text)) { code = true; text = Fence.Replace(text, "\n"); }
 
-        var blocks = new List<(bool list, List<string> lines)>();
-        List<string>? current = null; var currentList = false;
-        void Flush() { if (current is { Count: > 0 }) blocks.Add((currentList, current)); current = null; }
+        var paragraphs = new List<string>();
+        var current = new List<string>();
+        void Flush() { if (current.Count > 0) paragraphs.Add(Sentence(string.Join(" ", current))); current.Clear(); }
         foreach (var raw in text.Split('\n'))
         {
             var line = raw;
             if (string.IsNullOrWhiteSpace(line) || Rule.IsMatch(line)) { Flush(); continue; }
             if (line.TrimStart().StartsWith('|') || (line.Contains('|') && Regex.IsMatch(line, @"^\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")))
-            { more = true; Flush(); continue; }
-            line = Regex.Replace(line, @"^\s*(>\s?)+", "");
+            { table = true; Flush(); continue; }
             line = Regex.Replace(line, @"^\s*#{1,6}\s+", "");
             var isItem = Bullet.IsMatch(line);
             if (isItem) line = Bullet.Replace(line, "");
-            line = SpeakableInline(line, ref more).Trim();
+            line = SpeakableInline(line).Trim();
             if (line.Length == 0) continue;
-            if (isItem) { Flush(); blocks.Add((true, new List<string> { line })); continue; }
-            if (current == null || currentList) { Flush(); current = new(); currentList = false; }
+            if (isItem) { Flush(); paragraphs.Add(Sentence(line)); continue; }
             current.Add(line);
         }
         Flush();
 
-        // Group consecutive single-item list blocks into one list.
-        var paragraphs = new List<string>();
-        for (var i = 0; i < blocks.Count; i++)
-        {
-            if (!blocks[i].list) { paragraphs.Add(Sentence(string.Join(" ", blocks[i].lines))); continue; }
-            var items = new List<string>();
-            while (i < blocks.Count && blocks[i].list) items.AddRange(blocks[i++].lines);
-            i--;
-            if (items.Count > 3) { more = true; paragraphs.Add($"There is a list of {items.Count} items."); }
-            else paragraphs.Add(string.Join(" ", items.Select(Sentence)));
-        }
-
-        var spoken = new StringBuilder();
-        foreach (var paragraph in paragraphs)
-        {
-            if (spoken.Length > 0 && spoken.Length + 1 + paragraph.Length > max) { more = true; break; }
-            if (spoken.Length > 0) spoken.Append(' ');
-            if (paragraph.Length > max) { spoken.Append(CutAtSentence(paragraph, max)); more = true; break; }
-            spoken.Append(paragraph);
-        }
-        var result = spoken.ToString().Trim();
-        if (!result.Any(char.IsLetterOrDigit)) return "";
-        return more ? $"{result} {MoreOnScreen}" : result;
+        var result = string.Join("\n", paragraphs).Trim();
+        if (!result.Any(char.IsLetterOrDigit)) result = "";
+        if (code || table)
+            result = (result + "\n" + (code && table ? "The code and the table are on screen." : code ? "The code is on screen." : "The table is on screen.")).Trim();
+        return result;
     }
 
-    private static string SpeakableInline(string line, ref bool more)
+    // Splits cleaned text at sentence boundaries: a short first chunk so audio starts quickly, larger ones after.
+    public static List<string> Chunks(string text, int first = FirstChunkChars, int later = LaterChunkChars)
+    {
+        var chunks = new List<string>();
+        var current = new StringBuilder();
+        foreach (var sentence in Sentences(text))
+        {
+            var limit = chunks.Count == 0 ? first : later;
+            if (current.Length > 0 && current.Length + 1 + sentence.Length > limit) { chunks.Add(current.ToString()); current.Clear(); limit = later; }
+            foreach (var piece in sentence.Length > limit ? Wrap(sentence, limit) : new List<string> { sentence })
+            {
+                if (current.Length > 0 && current.Length + 1 + piece.Length > limit) { chunks.Add(current.ToString()); current.Clear(); }
+                if (current.Length > 0) current.Append(' ');
+                current.Append(piece);
+            }
+        }
+        if (current.Length > 0) chunks.Add(current.ToString());
+        return chunks;
+    }
+
+    private static IEnumerable<string> Sentences(string text) =>
+        text.Split('\n').SelectMany(line => Regex.Split(line.Trim(), @"(?<=[.!?])\s+(?=[A-Z""'(\d])")).Select(s => s.Trim()).Where(s => s.Length > 0);
+
+    // A single very long sentence is split at commas, then spaces.
+    private static List<string> Wrap(string sentence, int max)
+    {
+        var pieces = new List<string>();
+        var rest = sentence;
+        while (rest.Length > max)
+        {
+            var head = rest[..max];
+            var cut = head.LastIndexOfAny(new[] { ',', ';', ':' });
+            if (cut < max / 3) cut = head.LastIndexOf(' ');
+            if (cut <= 0) cut = max - 1;
+            pieces.Add(rest[..(cut + 1)].Trim());
+            rest = rest[(cut + 1)..].Trim();
+        }
+        if (rest.Length > 0) pieces.Add(rest);
+        return pieces;
+    }
+
+    private static string SpeakableInline(string line)
     {
         line = Image.Replace(line, "$1");
         line = Link.Replace(line, "$1");
@@ -162,6 +192,8 @@ internal static class VoiceText
         line = Tag.Replace(line, "");
         line = line.Replace("`", "");
         line = Emphasis.Replace(line, "");
+        line = Version.Replace(line, "version $1");
+        line = Regex.Replace(line, @"(?<=\d)\s?%", " percent");
         return Regex.Replace(line, @"\s+", " ");
     }
 
@@ -176,15 +208,6 @@ internal static class VoiceText
     {
         value = value.Trim();
         return value.Length == 0 || ".!?:;".Contains(value[^1]) ? value : value + ".";
-    }
-
-    private static string CutAtSentence(string value, int max)
-    {
-        var head = value[..max];
-        var end = head.LastIndexOfAny(new[] { '.', '!', '?' });
-        if (end >= max / 3) return head[..(end + 1)];
-        var space = head.LastIndexOf(' ');
-        return (space > 0 ? head[..space] : head).TrimEnd(',', ';', ':') + ".";
     }
 }
 
@@ -828,7 +851,7 @@ internal sealed class VoiceController
 {
     private readonly object gate = new();
     private readonly VoiceEngine engine;
-    private readonly Queue<string> pending = new();
+    private readonly Queue<string[]> pending = new();
     private readonly Func<bool> blocked;
     private readonly Action<string> report;
     private CancellationTokenSource? current;
@@ -865,12 +888,13 @@ internal sealed class VoiceController
     public void Enqueue(string reply)
     {
         if (!Settings.Enabled || blocked()) return;
-        var spoken = VoiceText.Clean(reply);
-        if (spoken.Length == 0) return;
+        var spoken = VoiceText.Chunks(VoiceText.Clean(reply));
+        if (spoken.Count == 0) return;
         lock (gate)
         {
+            // The limit counts whole replies; a long reply is never cut by it.
             while (pending.Count >= 2) pending.Dequeue();
-            pending.Enqueue(spoken);
+            pending.Enqueue(spoken.ToArray());
             if (pumping) return;
             pumping = true;
         }
@@ -884,7 +908,7 @@ internal sealed class VoiceController
         if (blocked()) return false;
         lock (gate)
         {
-            pending.Enqueue(VoiceGreeting.SpokenText);
+            pending.Enqueue(new[] { VoiceGreeting.SpokenText });
             if (pumping) return true;
             pumping = true;
         }
@@ -917,10 +941,14 @@ internal sealed class VoiceController
         {
             while (true)
             {
-                string next; long epoch;
+                string[] next; long epoch;
                 lock (gate) { if (pending.Count == 0) { pumping = false; break; } next = pending.Dequeue(); epoch = stopEpoch; }
-                if (blocked() || (!Settings.Enabled && next != VoiceGreeting.SpokenText)) { lock (gate) pending.Clear(); continue; }
-                await SpeakOneAsync(next, Settings, report: true, epoch);
+                foreach (var chunk in next)
+                {
+                    lock (gate) { if (epoch != stopEpoch) break; }
+                    if (blocked() || (!Settings.Enabled && chunk != VoiceGreeting.SpokenText)) { lock (gate) pending.Clear(); break; }
+                    await SpeakOneAsync(chunk, Settings, report: true, epoch);
+                }
             }
         }
         finally { lock (gate) pumping = false; StateChanged?.Invoke(); }
