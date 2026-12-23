@@ -1,0 +1,149 @@
+import { readFileSync, readdirSync, statSync, realpathSync, openSync, readSync, closeSync, existsSync } from "node:fs";
+import { resolve, join, relative, isAbsolute, sep } from "node:path";
+import { atomicJson } from "./continuity.mjs";
+
+export const READ_CHUNK = 16 * 1024;
+export const READ_CHUNK_MAX = 20 * 1024;
+export const LIST_LIMIT = 200;
+
+const blockedDirectories = new Set([
+  ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".gh", ".config", ".nuget",
+  "credentials", "protect", "vault", "user data"
+]);
+const blockedFiles = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|ntuser\.dat.*|hosts\.yml|.*\.(?:pfx|p12|kdbx|ppk)|.*(?:token|secret|credential|password)s?(?:\.[a-z0-9]+)?)$/i;
+
+const fail = (code, message) => ({ ok: false, error: { code, message } });
+
+// Returns a reason string when the path must not be exposed, otherwise null.
+export function blockedReason(target, home, root) {
+  const rel = relative(home, target);
+  const segments = rel.split(sep).filter(Boolean);
+  const lower = segments.map(s => s.toLowerCase());
+  if (lower.some(s => blockedDirectories.has(s))) return "secret or credential location";
+  // .copilot holds tokens and sessions; only its instructions folder (markdown/text) is readable.
+  const copilot = lower.indexOf(".copilot");
+  if (copilot >= 0) {
+    const inside = lower.slice(copilot + 1);
+    if (inside.length && (inside[0] !== "instructions" || (inside.length > 1 && !/\.(?:md|mdx|txt)$/.test(inside.at(-1)) && segments.at(-1).includes("."))))
+      return "secret or credential location";
+  }
+  if (segments.length && blockedFiles.test(segments.at(-1))) return "secret or credential file";
+  const data = relative(join(root, "data", "copilot"), target);
+  if (!data.startsWith("..") && !isAbsolute(data)) return "myDot credential and session store";
+  // Encrypted listening logs, their key and diagnostic audio are reachable only through the listening_* tools.
+  const listening = relative(join(root, "data", "listening"), target);
+  if (!listening.startsWith("..") && !isAbsolute(listening)) return "private listening store (use listening_read)";
+  return null;
+}
+
+function resolveScoped(input, home, root) {
+  if (typeof input !== "string" || !input.trim() || input.includes("\0")) return fail("invalid-path", "A nonempty path is required.");
+  const requested = resolve(home, input);
+  // The profile folder plus myDot's own inbox and worker workspaces (which may live outside the profile).
+  const bases = [home, join(root, "data", "inbox"), join(root, "data", "workspaces")];
+  const within = (base, p) => { const r = relative(resolve(base), p); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
+  if (!bases.some(base => within(base, requested))) return fail("out-of-scope", `Only paths under ${home}, the myDot inbox and worker workspaces may be read.`);
+  let real;
+  try { real = realpathSync(requested); }
+  catch (error) { return fail(error.code === "ENOENT" ? "not-found" : "unreadable", `Cannot resolve path: ${error.code ?? error.message}`); }
+  let realHome;
+  try { realHome = realpathSync(home); } catch { return fail("unreadable", "Home scope is unavailable."); }
+  const realBases = [realHome];
+  for (const base of bases.slice(1)) try { realBases.push(realpathSync(base)); } catch { /* not created yet */ }
+  if (!realBases.some(base => within(base, real))) return fail("out-of-scope", `Only paths under ${home}, the myDot inbox and worker workspaces may be read.`);
+  const reason = blockedReason(requested, home, root) ?? blockedReason(real, realHome, root);
+  if (reason) return fail("blocked", `Access denied: ${reason}.`);
+  return { ok: true, path: real };
+}
+
+// Reads one chunk (default 16KB, max 20KB) so results stay below the host's tool-output cap.
+// Follow nextOffset until eof is true to read an entire file.
+export function readTextFile(input, home, root, offset = 0, length = READ_CHUNK) {
+  const scoped = resolveScoped(input, home, root);
+  if (!scoped.ok) return scoped;
+  const start = Number.isFinite(Number(offset)) ? Math.max(0, Math.floor(Number(offset))) : 0;
+  const want = Math.min(READ_CHUNK_MAX, Math.max(1, Number.isFinite(Number(length)) ? Math.floor(Number(length)) : READ_CHUNK));
+  try {
+    const info = statSync(scoped.path);
+    if (!info.isFile()) return fail("not-a-file", "The path is not a file.");
+    if (start > info.size) return fail("bad-offset", `Offset ${start} is beyond the end of the file (${info.size} bytes).`);
+    const buffer = Buffer.alloc(Math.min(want, info.size - start));
+    const fd = openSync(scoped.path, "r");
+    let read;
+    try { read = readSync(fd, buffer, 0, buffer.length, start); } finally { closeSync(fd); }
+    let chunk = buffer.subarray(0, read);
+    if (chunk.includes(0)) return fail("binary", "The file appears to be binary, not UTF-8 text.");
+    if (start + chunk.length < info.size) {
+      const whole = completeUtf8Length(chunk);
+      if (whole > 0) chunk = chunk.subarray(0, whole);
+    }
+    const next = start + chunk.length;
+    const eof = next >= info.size;
+    return {
+      ok: true, path: scoped.path, bytes: info.size, offset: start, length: chunk.length,
+      eof, truncated: !eof, nextOffset: eof ? null : next,
+      ...(eof ? {} : { note: `Partial: call read_file again with offset ${next} to continue until eof is true.` }),
+      content: chunk.toString("utf8")
+    };
+  } catch (error) {
+    return fail("unreadable", `Cannot read file: ${error.code ?? error.message}`);
+  }
+}
+
+// Drops a trailing partial UTF-8 sequence so a chunk boundary never splits a character.
+function completeUtf8Length(buffer) {
+  let i = buffer.length - 1;
+  let back = 0;
+  while (i >= 0 && back < 4 && (buffer[i] & 0xc0) === 0x80) { i--; back++; }
+  if (i < 0) return buffer.length;
+  const lead = buffer[i];
+  const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+  return back + 1 < need ? i : buffer.length;
+}
+
+export function listDirectory(input, home, root) {
+  const scoped = resolveScoped(input, home, root);
+  if (!scoped.ok) return scoped;
+  try {
+    if (!statSync(scoped.path).isDirectory()) return fail("not-a-directory", "The path is not a directory.");
+    const entries = [];
+    let total = 0;
+    for (const entry of readdirSync(scoped.path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const child = join(scoped.path, entry.name);
+      if (blockedReason(child, realpathSync(home), root)) continue;
+      total++;
+      if (entries.length < LIST_LIMIT) {
+        let size;
+        if (entry.isFile()) try { size = statSync(child).size; } catch { /* unreadable entry */ }
+        entries.push({ name: entry.name, type: entry.isDirectory() ? "directory" : entry.isFile() ? "file" : "other", size });
+      }
+    }
+    return { ok: true, path: scoped.path, entries, total, truncated: total > LIST_LIMIT };
+  } catch (error) {
+    return fail("unreadable", `Cannot list directory: ${error.code ?? error.message}`);
+  }
+}
+
+export function loadWorkerSettings(data) {
+  const path = join(data, "worker-settings.json");
+  try {
+    if (existsSync(path)) {
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      return { allowAll: saved.allowAll !== false, stallSeconds: stallSeconds(saved.stallSeconds) };
+    }
+  } catch { /* fall back to the default */ }
+  return { allowAll: true, stallSeconds: stallSeconds() };
+}
+
+export function stallSeconds(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(86400, Math.max(30, Math.floor(n))) : 300;
+}
+
+export function saveWorkerSettings(data, settings) {
+  const current = loadWorkerSettings(data);
+  atomicJson(join(data, "worker-settings.json"), {
+    allowAll: (settings.allowAll ?? current.allowAll) !== false,
+    stallSeconds: stallSeconds(settings.stallSeconds ?? current.stallSeconds)
+  });
+}

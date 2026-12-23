@@ -1,0 +1,13 @@
+{
+  "name": "mydot-coordinator",
+  "version": "0.14.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check runtime/host.mjs && node --check runtime/core.mjs && node --check runtime/profile.mjs && node --check runtime/continuity.mjs && node --check runtime/release.mjs && node --check runtime/activity.mjs && node --check runtime/files.mjs && node --check runtime/listening.mjs"
+  },
+  "dependencies": {
+    "@github/copilot-sdk": "1.0.34"
+  }
+}

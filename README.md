@@ -1,0 +1,25 @@
+# myDot
+
+myDot is a Windows desktop voice and text supervisor. Its persona is **Cortana**: she listens for a wake word, converses, and delegates work to background GitHub Copilot workers that she supervises and reports on.
+
+- `*.cs`, `MyDot.csproj` – the .NET WinForms app (UI, speech, wake word, listening, updates).
+- `runtime\*.mjs` – the Node coordinator that runs Copilot workers (`@github/copilot-sdk`).
+- `tests\` – Node tests; C# self-tests live in `SelfTests.cs` / `ListeningSelfTests.cs`.
+
+## Build
+
+Requires the .NET SDK (Windows) and Node.js.
+
+```powershell
+npm install
+npm test
+dotnet build MyDot.csproj -c Release
+```
+
+## Privacy
+
+Listening logs, conversation history, encryption/DPAPI key material, inbox, worker workspaces, voices, models, TTS environments and settings files live under `data\` and are **local only**. They are git-ignored and are never part of this repository.
+
+## Licence
+
+No licence has been chosen. The code is publicly visible but **not open source**: all rights are reserved and no permission to use, copy, modify or distribute it is granted. "Cortana" is the name of a retired Microsoft product and a Microsoft trademark; it is used here only as a personal persona name and implies no affiliation with or endorsement by Microsoft. Third-party models and runtimes used locally have their own licences (see `ThirdPartyNotices.txt`; model sources are listed in `data\voices\SOURCES.md`, which stays local).

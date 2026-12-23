@@ -1,0 +1,982 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using NAudio.Wave;
+using Windows.Media.SpeechSynthesis;
+
+namespace MyDot;
+
+internal sealed record VoiceChoice(string Id, string Name, string Language, bool Male);
+
+internal sealed class VoiceSettings
+{
+    public bool Enabled { get; set; } = true;
+    public string? VoiceId { get; set; }
+    public double Speed { get; set; } = 0.95;
+    public double Volume { get; set; } = 0.9;
+    // Global "stop speaking" hotkey (Win32 modifiers: Alt=1, Ctrl=2, Shift=4). Default Ctrl+Alt+S.
+    public uint StopModifiers { get; set; } = 3;
+    public uint StopKey { get; set; } = (uint)Keys.S;
+    public string StopShortcut { get; set; } = "Ctrl+Alt+S";
+    // Online (Microsoft Edge) voices send the reply text to Microsoft; off unless the user turns it on.
+    public bool AllowOnline { get; set; }
+    // Speak the greeting once at each real app start (default ON); allowed even when spoken replies are off.
+    public bool GreetAtStartup { get; set; } = true;
+    // Files written before version 2 may pin a robotic Windows voice chosen by default; they re-pick the best voice once.
+    public int Version { get; set; }
+    public const int CurrentVersion = 3;
+
+    public VoiceSettings Copy() => (VoiceSettings)MemberwiseClone();
+
+    private static string PathFor(string root) => Path.Combine(root, "data", "voice-settings.json");
+
+    public static VoiceSettings Load(string root)
+    {
+        try
+        {
+            if (!File.Exists(PathFor(root))) return new();
+            var loaded = JsonSerializer.Deserialize<VoiceSettings>(File.ReadAllText(PathFor(root))) ?? new();
+            loaded.Speed = Math.Clamp(double.IsFinite(loaded.Speed) ? loaded.Speed : 0.95, 0.5, 1.8);
+            loaded.Volume = Math.Clamp(double.IsFinite(loaded.Volume) ? loaded.Volume : 0.9, 0, 1);
+            if (loaded.Version < CurrentVersion) { loaded.VoiceId = null; loaded.Version = CurrentVersion; }
+            if (loaded.StopKey == 0 || (loaded.StopModifiers & 3) == 0 || string.IsNullOrWhiteSpace(loaded.StopShortcut))
+            { loaded.StopModifiers = 3; loaded.StopKey = (uint)Keys.S; loaded.StopShortcut = "Ctrl+Alt+S"; }
+            return loaded;
+        }
+        catch { return new(); }
+    }
+
+    public void Save(string root)
+    {
+        Version = CurrentVersion;
+        Directory.CreateDirectory(Path.GetDirectoryName(PathFor(root))!);
+        ConversationStore.Save(PathFor(root), this);
+    }
+}
+
+internal static class VoiceGreeting
+{
+    public const string Text = "Hi, I'm Cortana. Would you like me to take notes?";
+    // Spoken form only: the voice says "Court Anna" so that the name is pronounced and later recognized as the wake name.
+    public const string SpokenText = "Hi, I'm Court Anna. Would you like me to take notes?";
+    public static readonly TimeSpan MinimumGap = TimeSpan.FromSeconds(60);
+    // A relaunch loop must not repeat the greeting; a real start or an update relaunch is always far apart.
+    public static bool ShouldGreet(VoiceSettings settings, DateTimeOffset? lastGreeted, DateTimeOffset now) =>
+        settings.GreetAtStartup && (lastGreeted is null || now - lastGreeted.Value >= MinimumGap);
+}
+
+// Turns a Markdown supervisor reply into a short, safe thing to say aloud.
+internal static class VoiceText
+{
+    public const int MaxSpoken = 400;
+    public const string MoreOnScreen = "Full details are on screen.";
+
+    private static readonly Regex[] Secrets =
+    {
+        new(@"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)", RegexOptions.Compiled),
+        new(@"\b(sk|pk|rk)-[A-Za-z0-9_\-]{16,}", RegexOptions.Compiled),
+        new(@"\bgh[pousr]_[A-Za-z0-9]{20,}", RegexOptions.Compiled),
+        new(@"\bgithub_pat_[A-Za-z0-9_]{20,}", RegexOptions.Compiled),
+        new(@"\bAKIA[0-9A-Z]{16}\b", RegexOptions.Compiled),
+        new(@"\beyJ[\w\-]{8,}\.[\w\-]{8,}\.[\w\-]*", RegexOptions.Compiled),
+        new(@"\bBearer\s+[A-Za-z0-9._~+/=\-]{8,}", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        new(@"\b(password|passwd|pwd|secret|token|api[_\-]?key|client[_\-]?secret|connection[_\-]?string|accountkey|sas)\b\s*[:=]\s*\S+", RegexOptions.Compiled | RegexOptions.IgnoreCase),
+        new(@"(?<![\w/\\.])(?=[A-Za-z0-9+/=_\-]*\d)(?=[A-Za-z0-9+/=_\-]*[A-Za-z])[A-Za-z0-9+/=_\-]{32,}(?![\w/\\])", RegexOptions.Compiled),
+    };
+    private static readonly Regex Fence = new(@"```[\s\S]*?(```|$)", RegexOptions.Compiled);
+    private static readonly Regex Label = new(@"^\s*(\*\*|__)?\s*(COPILOT|myDot)\s*:\s*(\*\*|__)?\s*", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex Image = new(@"!\[([^\]]*)\]\([^)]*\)", RegexOptions.Compiled);
+    private static readonly Regex Link = new(@"\[([^\]]+)\]\([^)]*\)", RegexOptions.Compiled);
+    private static readonly Regex Url = new(@"(?:https?://|ftp://|www\.)[^\s<>)\]]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex WinPath = new(@"(?:[A-Za-z]:[\\/]|\\\\)[^\s""'<>|*?`]*", RegexOptions.Compiled);
+    private static readonly Regex UnixPath = new(@"(?<![\w:./\\])(?:~|\.{1,2})?/(?:[\w.\-@]+/)*[\w.\-@]+", RegexOptions.Compiled);
+    private static readonly Regex Tag = new(@"</?[A-Za-z][^>]*>", RegexOptions.Compiled);
+    private static readonly Regex Bullet = new(@"^\s*(?:[-*+]|\d+[.)])\s+", RegexOptions.Compiled);
+    private static readonly Regex Rule = new(@"^\s*([-*_=]\s*){3,}$", RegexOptions.Compiled);
+    private static readonly Regex Emphasis = new(@"\*+|(?<!\w)_+|_+(?!\w)|~~", RegexOptions.Compiled);
+
+    public static string Clean(string? text, int max = MaxSpoken)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return "";
+        var more = false;
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        text = Label.Replace(text, "");
+        foreach (var secret in Secrets)
+            text = secret.Replace(text, _ => { more = true; return "a secret value"; });
+        if (Fence.IsMatch(text)) { more = true; text = Fence.Replace(text, "\n"); }
+
+        var blocks = new List<(bool list, List<string> lines)>();
+        List<string>? current = null; var currentList = false;
+        void Flush() { if (current is { Count: > 0 }) blocks.Add((currentList, current)); current = null; }
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw;
+            if (string.IsNullOrWhiteSpace(line) || Rule.IsMatch(line)) { Flush(); continue; }
+            if (line.TrimStart().StartsWith('|') || (line.Contains('|') && Regex.IsMatch(line, @"^\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")))
+            { more = true; Flush(); continue; }
+            line = Regex.Replace(line, @"^\s*(>\s?)+", "");
+            line = Regex.Replace(line, @"^\s*#{1,6}\s+", "");
+            var isItem = Bullet.IsMatch(line);
+            if (isItem) line = Bullet.Replace(line, "");
+            line = SpeakableInline(line, ref more).Trim();
+            if (line.Length == 0) continue;
+            if (isItem) { Flush(); blocks.Add((true, new List<string> { line })); continue; }
+            if (current == null || currentList) { Flush(); current = new(); currentList = false; }
+            current.Add(line);
+        }
+        Flush();
+
+        // Group consecutive single-item list blocks into one list.
+        var paragraphs = new List<string>();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (!blocks[i].list) { paragraphs.Add(Sentence(string.Join(" ", blocks[i].lines))); continue; }
+            var items = new List<string>();
+            while (i < blocks.Count && blocks[i].list) items.AddRange(blocks[i++].lines);
+            i--;
+            if (items.Count > 3) { more = true; paragraphs.Add($"There is a list of {items.Count} items."); }
+            else paragraphs.Add(string.Join(" ", items.Select(Sentence)));
+        }
+
+        var spoken = new StringBuilder();
+        foreach (var paragraph in paragraphs)
+        {
+            if (spoken.Length > 0 && spoken.Length + 1 + paragraph.Length > max) { more = true; break; }
+            if (spoken.Length > 0) spoken.Append(' ');
+            if (paragraph.Length > max) { spoken.Append(CutAtSentence(paragraph, max)); more = true; break; }
+            spoken.Append(paragraph);
+        }
+        var result = spoken.ToString().Trim();
+        if (!result.Any(char.IsLetterOrDigit)) return "";
+        return more ? $"{result} {MoreOnScreen}" : result;
+    }
+
+    private static string SpeakableInline(string line, ref bool more)
+    {
+        line = Image.Replace(line, "$1");
+        line = Link.Replace(line, "$1");
+        line = Url.Replace(line, "a link");
+        line = WinPath.Replace(line, m => PathPhrase(m.Value));
+        line = UnixPath.Replace(line, m => PathPhrase(m.Value));
+        line = Tag.Replace(line, "");
+        line = line.Replace("`", "");
+        line = Emphasis.Replace(line, "");
+        return Regex.Replace(line, @"\s+", " ");
+    }
+
+    private static string PathPhrase(string path)
+    {
+        var trimmed = path.TrimEnd('.', ',', ';', ':', ')', '\\', '/');
+        var name = trimmed.Split('\\', '/').LastOrDefault() ?? "";
+        return name.Length > 0 && name.Contains('.') && !name.StartsWith('.') ? $"the file {name.Replace(".", " dot ")}" : "a file path";
+    }
+
+    private static string Sentence(string value)
+    {
+        value = value.Trim();
+        return value.Length == 0 || ".!?:;".Contains(value[^1]) ? value : value + ".";
+    }
+
+    private static string CutAtSentence(string value, int max)
+    {
+        var head = value[..max];
+        var end = head.LastIndexOfAny(new[] { '.', '!', '?' });
+        if (end >= max / 3) return head[..(end + 1)];
+        var space = head.LastIndexOf(' ');
+        return (space > 0 ? head[..space] : head).TrimEnd(',', ';', ':') + ".";
+    }
+}
+
+// Stop-speaking input rules (pure, self-tested).
+internal static class StopSpeaking
+{
+    public static bool IsStopKey(Keys key, bool control, bool alt, bool shift) => key == Keys.Escape && !control && !alt && !shift;
+
+    public static string Describe(uint modifiers, Keys key) =>
+        string.Join("+", new[] { (modifiers & 2) != 0 ? "Ctrl" : null, (modifiers & 1) != 0 ? "Alt" : null, (modifiers & 4) != 0 ? "Shift" : null, key.ToString() }.Where(p => p != null));
+
+    // Needs Ctrl or Alt so ordinary typing can never stop speech, and must not be a bare modifier key.
+    public static bool IsValidShortcut(uint modifiers, Keys key) =>
+        (modifiers & 3) != 0 && key is not (Keys.None or Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin);
+}
+
+internal static class VoicePicker
+{
+    // Natural/neural voices first, then a calm male English voice (David is deeper than Mark).
+    public static VoiceChoice? Choose(IReadOnlyList<VoiceChoice> voices, string? savedId)
+    {
+        if (voices.Count == 0) return null;
+        if (savedId != null && voices.FirstOrDefault(v => v.Id == savedId) is { } saved) return saved;
+        return voices.OrderByDescending(Score).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).First();
+    }
+
+    internal static int Score(VoiceChoice v)
+    {
+        // Online voices are never an automatic or gender-based choice; the user must pick one by name.
+        if (EdgeCatalog.IsOnline(v.Id)) return -1000;
+        var score = 0;
+        if (v.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal)) score += 1800;
+        else if (v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)) score += 4000 + (v.Id == KokoroCatalog.DefaultId ? 500 : 0);
+        else if (v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal)) score += 2000;
+        if (Regex.IsMatch(v.Name, "natural|neural|online", RegexOptions.IgnoreCase)) score += 1000;
+        if (v.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)) score += 300;
+        if (v.Language.Equals("en-US", StringComparison.OrdinalIgnoreCase) || v.Language.Equals("en-GB", StringComparison.OrdinalIgnoreCase)) score += 20;
+        if (v.Male) score += 100;
+        if (v.Name.Contains("Guy", StringComparison.OrdinalIgnoreCase) || v.Name.Contains("Ryan", StringComparison.OrdinalIgnoreCase)) score += 30;
+        if (v.Name.Contains("David", StringComparison.OrdinalIgnoreCase)) score += 15;
+        else if (v.Name.Contains("Mark", StringComparison.OrdinalIgnoreCase)) score += 10;
+        if (v.Name.Contains("Desktop", StringComparison.OrdinalIgnoreCase)) score -= 5;
+        return score;
+    }
+}
+
+internal sealed record PiperVoice(string Id, string Name, string Language, bool Male, string ModelPath, int SampleRate);
+
+internal sealed record VoiceChange(string? Voice, string? Gender, double? Speed, string? SpeedAdjust, double? Volume, string? VolumeAdjust, bool? Enabled);
+
+// Pure helpers behind the supervisor's list_voices / set_voice / speak_sample tools (self-tested).
+internal static class VoiceCommands
+{
+    private static readonly HashSet<string> Filler = new() { "the", "a", "voice", "use", "switch", "to", "please", "speak", "with", "in" };
+
+    private static string Norm(string text) => Regex.Replace(text.ToLowerInvariant(), "[^a-z0-9]+", " ").Trim();
+
+    private static IEnumerable<string> Words(VoiceChoice v)
+    {
+        var words = Norm(v.Name).Split(' ', StringSplitOptions.RemoveEmptyEntries).AsEnumerable();
+        var colon = v.Id.IndexOf(':');
+        if (colon > 0) words = words.Concat(Norm(v.Id[(colon + 1)..]).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return words;
+    }
+
+    // Loose name match: every word the user said must appear in the voice's name or id; best-ranked voice wins.
+    public static VoiceChoice? Match(IReadOnlyList<VoiceChoice> voices, string? query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return null;
+        if (voices.FirstOrDefault(v => v.Id.Equals(query.Trim(), StringComparison.OrdinalIgnoreCase)) is { } exact) return exact;
+        var wanted = Norm(query).Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(w => !Filler.Contains(w)).ToArray();
+        if (wanted.Length == 0) return null;
+        var hits = voices.Where(v => { var words = Words(v).ToHashSet(); return wanted.All(words.Contains); }).ToList();
+        if (hits.Count == 0) hits = voices.Where(v => { var all = string.Join(' ', Words(v)); return wanted.All(all.Contains); }).ToList();
+        return hits.OrderByDescending(VoicePicker.Score).FirstOrDefault();
+    }
+
+    public static VoiceChoice? BestOfGender(IReadOnlyList<VoiceChoice> voices, string gender) =>
+        voices.Where(v => v.Male == gender.Equals("male", StringComparison.OrdinalIgnoreCase)).OrderByDescending(VoicePicker.Score).FirstOrDefault();
+
+    public static string FirstName(VoiceChoice v)
+    {
+        var name = v.Name.Split(" - ")[0].Split('(')[0].Trim();
+        name = Regex.Replace(name, @"^Microsoft\s+|\s+(Desktop|Online|Mobile)\b.*$", "", RegexOptions.IgnoreCase).Trim();
+        return name.Length == 0 ? v.Name : name;
+    }
+
+    public static string SampleText(VoiceChoice v) => $"Hello John, this is {FirstName(v)}. This is how I sound when I read your replies.";
+
+    // Applies a requested change to a copy of the settings; throws ArgumentException (user-readable) for unknown voices.
+    public static VoiceSettings Apply(IReadOnlyList<VoiceChoice> voices, VoiceSettings current, VoiceChange change, out List<string> changes)
+    {
+        var next = current.Copy();
+        changes = new List<string>();
+        VoiceChoice? target = null;
+        if (!string.IsNullOrWhiteSpace(change.Voice))
+        {
+            target = Match(voices, change.Voice) ?? throw new ArgumentException($"No installed voice matches \"{change.Voice}\". Installed: {string.Join(", ", voices.Select(FirstName))}.");
+        }
+        else if (!string.IsNullOrWhiteSpace(change.Gender))
+        {
+            target = BestOfGender(voices, change.Gender!) ?? throw new ArgumentException($"No installed {change.Gender} voice.");
+        }
+        if (target != null) { next.VoiceId = target.Id; changes.Add($"voice: {target.Name}"); }
+        double? speed = change.Speed;
+        if (speed == null && change.SpeedAdjust is "slower" or "faster") speed = current.Speed + (change.SpeedAdjust == "slower" ? -0.15 : 0.15);
+        if (speed is { } s && double.IsFinite(s)) { next.Speed = Math.Round(Math.Clamp(s, 0.5, 1.8), 2); changes.Add($"speed: {next.Speed:0.##}"); }
+        double? volume = change.Volume;
+        if (volume == null && change.VolumeAdjust is "louder" or "quieter") volume = current.Volume + (change.VolumeAdjust == "quieter" ? -0.1 : 0.1);
+        if (volume is { } v && double.IsFinite(v)) { next.Volume = Math.Round(Math.Clamp(v, 0, 1), 2); changes.Add($"volume: {next.Volume:0.##}"); }
+        if (change.Enabled is { } enabled) { next.Enabled = enabled; changes.Add(enabled ? "spoken replies: on" : "spoken replies: off"); }
+        return next;
+    }
+}
+
+// Offline neural voices (Piper, MIT) kept under data\voices: engine\piper\piper.exe plus <name>.onnx and <name>.onnx.json.
+internal static class PiperCatalog
+{
+    public const string Prefix = "piper:";
+    private static readonly Dictionary<string, (string Name, bool Male)> Known = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["en_US-ryan-high"] = ("Ryan - US male, calm (neural, high quality)", true),
+        ["en_US-john-medium"] = ("John - US male (neural)", true),
+        ["en_US-norman-medium"] = ("Norman - US male (neural)", true),
+        ["en_US-lessac-high"] = ("Lessac - US female (neural, high quality)", false),
+        ["en_GB-cori-high"] = ("Cori - British female (neural, high quality)", false),
+        ["en_US-kristin-medium"] = ("Kristin - US female (neural)", false),
+    };
+
+    public static string VoicesDir(string root) => Path.Combine(root, "data", "voices");
+    public static string ExePath(string root) => Path.Combine(VoicesDir(root), "engine", "piper", "piper.exe");
+
+    public static IReadOnlyList<PiperVoice> Discover(string root)
+    {
+        var dir = VoicesDir(root);
+        if (!File.Exists(ExePath(root)) || !Directory.Exists(dir)) return Array.Empty<PiperVoice>();
+        var found = new List<PiperVoice>();
+        foreach (var model in Directory.EnumerateFiles(dir, "*.onnx"))
+        {
+            var stem = Path.GetFileNameWithoutExtension(model);
+            var config = model + ".json";
+            if (!File.Exists(config)) continue;
+            try
+            {
+                using var json = JsonDocument.Parse(File.ReadAllText(config));
+                var rate = json.RootElement.GetProperty("audio").GetProperty("sample_rate").GetInt32();
+                if (rate < 8000 || rate > 48000) continue;
+                var language = stem.Split('-')[0].Replace('_', '-');
+                var (name, male) = Known.TryGetValue(stem, out var k) ? k : ($"{stem} (neural)", false);
+                found.Add(new PiperVoice(Prefix + stem, name, language, male, model, rate));
+            }
+            catch (Exception) { /* unreadable voice is skipped; the Windows voices remain as fallback */ }
+        }
+        return found.OrderBy(v => v.Id, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static IReadOnlyList<string> Arguments(PiperVoice voice, double speed, string? outputFile)
+    {
+        var args = new List<string>
+        {
+            "--model", voice.ModelPath,
+            "--length_scale", (1.0 / Math.Clamp(speed, 0.5, 2.0)).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+            "--sentence_silence", "0.25",
+        };
+        if (outputFile == null) args.Add("--output_raw");
+        else { args.Add("--output_file"); args.Add(outputFile); }
+        return args;
+    }
+}
+
+internal sealed record KokoroVoice(string Id, string Name, string Language, bool Male, int Sid, bool British);
+
+// Kokoro-82M (Apache-2.0) run through the sherpa-onnx offline TTS command line, all under data\voices.
+internal static class KokoroCatalog
+{
+    public const string Prefix = "kokoro:";
+    public const string DefaultId = "kokoro:af_heart";
+
+    // Speaker ids are fixed by the kokoro-multi-lang-v1_0 model (id2speaker metadata).
+    private static readonly KokoroVoice[] Known =
+    {
+        new(Prefix + "af_heart", "Heart - US female, warm and neutral (Kokoro, default)", "en-US", false, 3, false),
+        new(Prefix + "af_sarah", "Sarah - US female, calm (Kokoro)", "en-US", false, 9, false),
+        new(Prefix + "bf_emma", "Emma - British female (Kokoro)", "en-GB", false, 21, true),
+        new(Prefix + "bf_isabella", "Isabella - British female (Kokoro)", "en-GB", false, 22, true),
+        new(Prefix + "am_michael", "Michael - US male (Kokoro)", "en-US", true, 16, false),
+        new(Prefix + "am_adam", "Adam - US male (Kokoro)", "en-US", true, 11, false),
+        new(Prefix + "bm_george", "George - British male (Kokoro)", "en-GB", true, 26, true),
+    };
+
+    public static string ExePath(string root) => Path.Combine(PiperCatalog.VoicesDir(root), "engine", "sherpa", "sherpa-onnx-offline-tts.exe");
+    public static string ModelDir(string root) => Path.Combine(PiperCatalog.VoicesDir(root), "kokoro");
+    public static string Lexicon(string root, bool british) => Path.Combine(ModelDir(root), british ? "lexicon-gb-en.txt" : "lexicon-us-en.txt");
+
+    public static IReadOnlyList<KokoroVoice> Discover(string root)
+    {
+        var dir = ModelDir(root);
+        var needed = new[] { "model.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-gb-en.txt" };
+        if (!File.Exists(ExePath(root)) || needed.Any(f => !File.Exists(Path.Combine(dir, f)))) return Array.Empty<KokoroVoice>();
+        return Known;
+    }
+
+    public static IReadOnlyList<string> Arguments(string root, KokoroVoice voice, double speed, string wavPath, string text, string? extraLexicon)
+    {
+        var dir = ModelDir(root);
+        var lexicon = Lexicon(root, voice.British);
+        if (extraLexicon != null) lexicon += "," + extraLexicon;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        return new List<string>
+        {
+            $"--kokoro-model={Path.Combine(dir, "model.onnx")}",
+            $"--kokoro-voices={Path.Combine(dir, "voices.bin")}",
+            $"--kokoro-tokens={Path.Combine(dir, "tokens.txt")}",
+            $"--kokoro-lexicon={lexicon}",
+            $"--kokoro-length-scale={(1.0 / Math.Clamp(speed, 0.5, 2.0)).ToString("0.###", inv)}",
+            $"--num-threads={Math.Clamp(Environment.ProcessorCount / 2, 2, 8)}",
+            $"--sid={voice.Sid}",
+            $"--output-filename={wavPath}",
+            text.TrimStart('-', ' '),
+        };
+    }
+}
+
+// Makes text safe for the Kokoro lexicon: the engine silently drops digits and unknown words, so those are spelled out.
+internal sealed class KokoroText : IDisposable
+{
+    public string Text { get; }
+    public string? LexiconFile { get; }
+    private KokoroText(string text, string? file) { Text = text; LexiconFile = file; }
+    public void Dispose() { if (LexiconFile != null) try { File.Delete(LexiconFile); } catch (IOException) { /* temp file */ } }
+
+    private static readonly Dictionary<string, Dictionary<string, string>> Cache = new();
+    private static readonly string[] Ones = { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen" };
+    private static readonly string[] Tens = { "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety" };
+    private static readonly string[] Scales = { "", " thousand", " million", " billion" };
+
+    public static KokoroText Prepare(string root, KokoroVoice voice, string text)
+    {
+        var lexicon = LoadLexicon(KokoroCatalog.Lexicon(root, voice.British));
+        var extra = new Dictionary<string, string>();
+        var prepared = Normalize(text, lexicon, extra);
+        if (extra.Count == 0) return new KokoroText(prepared, null);
+        var file = Path.Combine(Path.GetTempPath(), $"myDot-lex-{Guid.NewGuid():N}.txt");
+        File.WriteAllLines(file, extra.Select(kv => $"{kv.Key} {kv.Value}"));
+        return new KokoroText(prepared, file);
+    }
+
+    private static Dictionary<string, string> LoadLexicon(string path)
+    {
+        lock (Cache)
+        {
+            if (Cache.TryGetValue(path, out var cached)) return cached;
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in File.ReadLines(path))
+            {
+                var space = line.IndexOf(' ');
+                if (space > 0) map.TryAdd(line[..space], line[(space + 1)..]);
+            }
+            return Cache[path] = map;
+        }
+    }
+
+    // Pure and testable: lexicon is word -> phonemes; unknown inflections are added to extra using their base word.
+    internal static string Normalize(string text, IReadOnlyDictionary<string, string> lexicon, IDictionary<string, string> extra)
+    {
+        text = text.Replace('’', '\'').Replace('‘', '\'').Replace('“', '"').Replace('”', '"').Replace('—', ',').Replace('–', ' ');
+        text = Regex.Replace(text, @"(?<=[a-z])(?=[A-Z])", " ");
+        text = text.Replace("%", " percent").Replace("&", " and ");
+        text = Regex.Replace(text, @"\d[\d,]*(?:\.\d+)*", m => " " + NumberWords(m.Value) + " ");
+        text = Regex.Replace(text, @"[A-Za-z][A-Za-z']*", m =>
+        {
+            var word = m.Value.ToLowerInvariant();
+            if (lexicon.ContainsKey(word) || extra.ContainsKey(word)) return m.Value;
+            var inflected = Inflect(word, lexicon);
+            if (inflected != null) extra[word] = inflected;
+            return m.Value;
+        });
+        return Regex.Replace(text, @"\s+", " ").Trim();
+    }
+
+    private static string? Inflect(string word, IReadOnlyDictionary<string, string> lexicon)
+    {
+        foreach (var (suffix, add) in new[] { ("'s", "z"), ("s", "z"), ("es", "ɪ z") })
+        {
+            if (!word.EndsWith(suffix, StringComparison.Ordinal) || word.Length <= suffix.Length + 1) continue;
+            if (!lexicon.TryGetValue(word[..^suffix.Length], out var phonemes)) continue;
+            var last = phonemes.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+            if (suffix == "es") return last is "s" or "z" or "ʃ" or "ʒ" or "ʧ" or "ʤ" ? phonemes + " " + add : null;
+            if (last is "s" or "z" or "ʃ" or "ʒ" or "ʧ" or "ʤ") return phonemes + " ɪ z";
+            return phonemes + " " + (last is "p" or "t" or "k" or "f" or "θ" ? "s" : "z");
+        }
+        return null;
+    }
+
+    internal static string NumberWords(string number)
+    {
+        var parts = number.Replace(",", "").Split('.');
+        var words = new List<string>();
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            if (part.Length == 0) continue;
+            var digitwise = i > 0 && parts.Length == 2 || (part.Length > 1 && part[0] == '0') || part.Length > 12;
+            words.Add(digitwise ? string.Join(" ", part.Select(c => Ones[c - '0'])) : Integer(long.Parse(part)));
+        }
+        return string.Join(" point ", words);
+    }
+
+    private static string Integer(long n)
+    {
+        if (n < 20) return Ones[n];
+        var groups = new List<string>();
+        for (var scale = 0; n > 0; scale++, n /= 1000)
+        {
+            var chunk = (int)(n % 1000);
+            if (chunk == 0) continue;
+            var h = chunk / 100; var rest = chunk % 100;
+            var words = new List<string>();
+            if (h > 0) words.Add(Ones[h] + " hundred");
+            if (rest > 0) words.Add(rest < 20 ? Ones[rest] : Tens[rest / 10] + (rest % 10 > 0 ? " " + Ones[rest % 10] : ""));
+            groups.Insert(0, string.Join(" ", words) + Scales[scale]);
+        }
+        return string.Join(" ", groups);
+    }
+}
+
+// Local speech: Kokoro and Piper neural voices first, Windows OneCore voices (WinRT, offline) as fallback; played through NAudio.
+internal sealed class VoiceEngine : IDisposable
+{
+    private readonly string root;
+    public VoiceEngine(string root) { this.root = root; }
+
+    public IReadOnlyList<PiperVoice> PiperVoices() => PiperCatalog.Discover(root);
+    public IReadOnlyList<KokoroVoice> KokoroVoices() => KokoroCatalog.Discover(root);
+    public IReadOnlyList<EdgeVoice> EdgeVoices() => EdgeCatalog.Discover(root);
+    public IReadOnlyList<ChatterboxVoice> ChatterboxVoices() => ExpressiveCatalog.Discover(root);
+    private ExpressiveServer? expressive;
+    private ExpressiveServer Expressive => expressive ??= new ExpressiveServer(root);
+    public void Dispose() { expressive?.Dispose(); }
+    public void PrewarmChatterbox() { if (ChatterboxVoices().Count > 0) Expressive.EnsureStarted(); }
+
+    public IReadOnlyList<VoiceChoice> Voices()
+    {
+        var all = KokoroVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)).ToList();
+        all.AddRange(PiperVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)));
+        all.AddRange(ChatterboxVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)));
+        all.AddRange(EdgeVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)));
+        try
+        {
+            all.AddRange(SpeechSynthesizer.AllVoices
+                .Select(v => new VoiceChoice(v.Id, v.DisplayName, v.Language, v.Gender == VoiceGender.Male)));
+        }
+        catch (Exception) { /* no Windows voices */ }
+        return all;
+    }
+
+    private static bool IsEngineVoice(VoiceChoice v) =>
+        v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal) || v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)
+        || v.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal) || EdgeCatalog.IsOnline(v.Id);
+
+    // Selected voice first (an online choice is skipped unless online voices are allowed). Fallback order: the expressive/online
+    // engines fall back to Kokoro, then Piper (female first), then Windows voices; Kokoro falls back to Piper, then Windows.
+    public static IReadOnlyList<VoiceChoice> Plan(IReadOnlyList<VoiceChoice> voices, string? savedId, bool allowOnline = false)
+    {
+        var primary = VoicePicker.Choose(voices, savedId);
+        if (primary == null) return Array.Empty<VoiceChoice>();
+        var plan = new List<VoiceChoice>();
+        if (!EdgeCatalog.IsOnline(primary.Id) || allowOnline) plan.Add(primary);
+        var fancy = EdgeCatalog.IsOnline(primary.Id) || primary.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal);
+        if (fancy && voices.Where(v => v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)).OrderByDescending(VoicePicker.Score).FirstOrDefault() is { } kokoro)
+            plan.Add(kokoro);
+        if ((fancy || primary.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal))
+            && voices.Where(v => v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal)).OrderBy(v => v.Male).ThenByDescending(VoicePicker.Score).FirstOrDefault() is { } piper)
+            plan.Add(piper);
+        plan.AddRange(voices.Where(v => !IsEngineVoice(v) && v != primary).OrderByDescending(VoicePicker.Score).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase));
+        return plan;
+    }
+
+    // Tries each planned voice until one speaks. Cancellation is never treated as a failure.
+    public static async Task SpeakPlanAsync(IReadOnlyList<VoiceChoice> plan, Func<VoiceChoice, Task> speakOne, Action<string>? notice)
+    {
+        if (plan.Count == 0) throw new InvalidOperationException("No text-to-speech voice is installed.");
+        Exception? first = null; VoiceChoice? firstChoice = null;
+        foreach (var choice in plan)
+        {
+            try
+            {
+                await speakOne(choice).ConfigureAwait(false);
+                if (first != null) notice?.Invoke($"The {VoiceCommands.FirstName(firstChoice!)} voice failed ({first.Message}); using {VoiceCommands.FirstName(choice)} instead.");
+                return;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception e) { first ??= e; firstChoice ??= choice; }
+        }
+        throw first!;
+    }
+
+    public async Task SpeakAsync(string text, VoiceSettings settings, CancellationToken token, Action<string>? notice = null, bool interactive = false)
+    {
+        var voices = Voices();
+        var chosen = VoicePicker.Choose(voices, settings.VoiceId);
+        if (chosen != null && EdgeCatalog.IsOnline(chosen.Id) && !settings.AllowOnline)
+            notice?.Invoke($"The online voice {VoiceCommands.FirstName(chosen)} is not used because \"Allow online voices\" is off (Settings > Voice settings); a local voice speaks instead.");
+        var piper = PiperVoices().ToDictionary(v => v.Id);
+        var kokoro = KokoroVoices().ToDictionary(v => v.Id);
+        var chatterbox = ChatterboxVoices().ToDictionary(v => v.Id);
+        var edge = EdgeVoices().ToDictionary(v => v.Id);
+        await SpeakPlanAsync(Plan(voices, settings.VoiceId, settings.AllowOnline), choice =>
+            kokoro.TryGetValue(choice.Id, out var k) ? SpeakKokoroAsync(k, text, settings, token)
+            : piper.TryGetValue(choice.Id, out var p) ? SpeakPiperAsync(p, text, settings, token)
+            : chatterbox.TryGetValue(choice.Id, out var c) ? SpeakChatterboxAsync(c, text, settings, token, interactive)
+            : edge.TryGetValue(choice.Id, out var ev) ? (settings.AllowOnline ? SpeakEdgeAsync(ev, text, settings, token) : throw new InvalidOperationException("Online voices are turned off."))
+            : SpeakWindowsAsync(choice, text, settings, token), notice);
+    }
+
+    // Renders an Edge online voice to an MP3 file (also used by playback). Only the supplied text leaves the machine.
+    public async Task RenderEdgeAsync(EdgeVoice voice, string text, double speed, string mp3Path, CancellationToken token)
+    {
+        var exe = EdgeCatalog.PythonPath(root);
+        var info = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+        };
+        info.Environment["PYTHONIOENCODING"] = "utf-8";
+        foreach (var arg in EdgeCatalog.Arguments(root, voice, speed, mp3Path)) info.ArgumentList.Add(arg);
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("The Edge voice helper could not start.");
+        using var registration = token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
+        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
+        watchdog.CancelAfter(TimeSpan.FromSeconds(75));
+        using var kill = watchdog.Token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
+        var errors = process.StandardError.ReadToEndAsync();
+        _ = process.StandardOutput.ReadToEndAsync();
+        await process.StandardInput.WriteAsync(text);
+        process.StandardInput.Close();
+        await process.WaitForExitAsync(CancellationToken.None);
+        token.ThrowIfCancellationRequested();
+        if (watchdog.IsCancellationRequested) throw new TimeoutException("The Microsoft online voice service took too long.");
+        if (process.ExitCode != 0 || !File.Exists(mp3Path) || new FileInfo(mp3Path).Length < 200)
+            throw new InvalidOperationException(EdgeCatalog.Classify(process.ExitCode == 0 ? 4 : process.ExitCode, await errors));
+    }
+
+    private async Task SpeakEdgeAsync(EdgeVoice voice, string text, VoiceSettings settings, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var mp3 = Path.Combine(Path.GetTempPath(), $"myDot-edge-{Guid.NewGuid():N}.mp3");
+        try
+        {
+            await RenderEdgeAsync(voice, text, settings.Speed, mp3, token);
+            token.ThrowIfCancellationRequested();
+            using var reader = new Mp3FileReader(mp3);
+            await PlayAsync(reader, token, (float)Math.Clamp(settings.Volume, 0, 1));
+        }
+        finally { try { File.Delete(mp3); } catch (IOException) { /* temp file */ } }
+    }
+
+    // Automatic replies never wait for the engine to warm up (they fall back at once); Test voice and samples wait.
+    private async Task SpeakChatterboxAsync(ChatterboxVoice voice, string text, VoiceSettings settings, CancellationToken token, bool interactive)
+    {
+        token.ThrowIfCancellationRequested();
+        var server = Expressive;
+        if (!server.IsReady)
+        {
+            server.EnsureStarted();
+            if (!interactive) throw new InvalidOperationException("Chatterbox is still warming up (about 45 seconds the first time after it is chosen)");
+            await server.WaitReadyAsync(TimeSpan.FromSeconds(180), token);
+        }
+        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, TimeSpan.FromSeconds(60), token))
+        {
+            try
+            {
+                using var reader = new WaveFileReader(path);
+                await PlayAsync(reader, token, (float)Math.Clamp(settings.Volume, 0, 1));
+            }
+            finally { try { File.Delete(path); } catch (IOException) { /* removed with the request */ } }
+        }
+    }
+
+    // Silent render of a Chatterbox voice for checks: returns per-sentence timing, nothing is played.
+    public async Task<List<(double Elapsed, double Seconds)>> RenderChatterboxAsync(ChatterboxVoice voice, string text, string folder, CancellationToken token)
+    {
+        var server = Expressive;
+        server.EnsureStarted();
+        await server.WaitReadyAsync(TimeSpan.FromSeconds(240), token);
+        var clock = Stopwatch.StartNew();
+        var result = new List<(double, double)>();
+        var index = 0;
+        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, TimeSpan.FromSeconds(90), token))
+        {
+            using var reader = new WaveFileReader(path);
+            var seconds = reader.TotalTime.TotalSeconds; reader.Dispose();
+            File.Copy(path, Path.Combine(folder, $"{voice.Id[ExpressiveCatalog.Prefix.Length..]}-{index++}.wav"), true);
+            result.Add((clock.Elapsed.TotalSeconds, seconds));
+        }
+        return result;
+    }
+
+    // Renders a Kokoro voice to a WAV file with the same arguments used for playback (samples and checks).
+    public async Task RenderKokoroAsync(KokoroVoice voice, string text, double speed, string wavPath, CancellationToken token)
+    {
+        using var extra = KokoroText.Prepare(root, voice, text);
+        using var process = StartKokoro(voice, speed, wavPath, extra.Text, extra.LexiconFile);
+        using var registration = token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
+        var errors = process.StandardError.ReadToEndAsync(token);
+        _ = process.StandardOutput.ReadToEndAsync(token);
+        await process.WaitForExitAsync(token);
+        if (process.ExitCode != 0 || !File.Exists(wavPath)) throw new InvalidOperationException($"Kokoro failed: {Tail(await errors)}");
+    }
+
+    private Process StartKokoro(KokoroVoice voice, double speed, string wavPath, string text, string? extraLexicon)
+    {
+        var exe = KokoroCatalog.ExePath(root);
+        var info = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe)!,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        foreach (var arg in KokoroCatalog.Arguments(root, voice, speed, wavPath, text, extraLexicon)) info.ArgumentList.Add(arg);
+        return Process.Start(info) ?? throw new InvalidOperationException("Kokoro could not start.");
+    }
+
+    // The whole reply is synthesized first (full-sentence prosody, no starvation), then played from memory.
+    private async Task SpeakKokoroAsync(KokoroVoice voice, string text, VoiceSettings settings, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var wav = Path.Combine(Path.GetTempPath(), $"myDot-tts-{Guid.NewGuid():N}.wav");
+        try
+        {
+            using (var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                watchdog.CancelAfter(TimeSpan.FromSeconds(90));
+                try { await RenderKokoroAsync(voice, text, settings.Speed, wav, watchdog.Token); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("Kokoro took too long."); }
+            }
+            token.ThrowIfCancellationRequested();
+            using var reader = new AudioFileReader(wav) { Volume = (float)Math.Clamp(settings.Volume, 0, 1) };
+            await PlayAsync(reader, token);
+        }
+        finally { try { File.Delete(wav); } catch (IOException) { /* temp file, removed later */ } }
+    }
+
+    private static async Task PlayAsync(IWaveProvider source, CancellationToken token, float volume = 1f)
+    {
+        using var output = new WaveOutEvent { Volume = volume, DesiredLatency = 200, NumberOfBuffers = 4 };
+        var finished = new TaskCompletionSource();
+        output.PlaybackStopped += (_, e) => { if (e.Exception != null) finished.TrySetException(e.Exception); else finished.TrySetResult(); };
+        using var registration = token.Register(() => { try { output.Stop(); } catch (Exception) { /* already stopped */ } finished.TrySetCanceled(token); });
+        output.Init(source);
+        output.Play();
+        await finished.Task;
+        await Task.Delay(150, token);
+    }
+
+    // Renders one voice to a WAV file with the same Piper arguments used for playback (samples and checks).
+    public async Task RenderPiperAsync(PiperVoice voice, string text, double speed, string wavPath, CancellationToken token)
+    {
+        using var process = StartPiper(voice, speed, wavPath);
+        await process.StandardInput.WriteLineAsync(text);
+        process.StandardInput.Close();
+        var errors = process.StandardError.ReadToEndAsync(token);
+        await process.WaitForExitAsync(token);
+        if (process.ExitCode != 0 || !File.Exists(wavPath)) throw new InvalidOperationException($"Piper failed: {Tail(await errors)}");
+    }
+
+    private Process StartPiper(PiperVoice voice, double speed, string? outputFile)
+    {
+        var exe = PiperCatalog.ExePath(root);
+        var info = new ProcessStartInfo(exe)
+        {
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe)!,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+        };
+        foreach (var arg in PiperCatalog.Arguments(voice, speed, outputFile)) info.ArgumentList.Add(arg);
+        return Process.Start(info) ?? throw new InvalidOperationException("Piper could not start.");
+    }
+
+    private static string Tail(string text) => text.Length <= 300 ? text.Trim() : text[^300..].Trim();
+
+    // The whole reply is synthesized into memory first, then played, so playback can never starve mid-sentence.
+    private async Task SpeakPiperAsync(PiperVoice voice, string text, VoiceSettings settings, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var process = StartPiper(voice, settings.Speed, null);
+        using var registration = token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
+        var pcm = new MemoryStream();
+        try
+        {
+            var errors = process.StandardError.ReadToEndAsync();
+            await process.StandardInput.WriteLineAsync(Regex.Replace(text, @"\s+", " "));
+            process.StandardInput.Close();
+            // A stuck engine must not leave the supervisor silent forever.
+            using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
+            watchdog.CancelAfter(TimeSpan.FromSeconds(60));
+            using var kill = watchdog.Token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
+            await process.StandardOutput.BaseStream.CopyToAsync(pcm, token);
+            token.ThrowIfCancellationRequested();
+            if (pcm.Length < 2)
+            {
+                await process.WaitForExitAsync(token);
+                throw new InvalidOperationException($"Piper produced no audio: {Tail(await errors)}");
+            }
+        }
+        finally
+        {
+            try { if (!process.HasExited) process.Kill(true); } catch (Exception) { /* already exited */ }
+        }
+        pcm.Position = 0;
+        await PlayAsync(new RawSourceWaveStream(pcm, new WaveFormat(voice.SampleRate, 16, 1)), token, (float)Math.Clamp(settings.Volume, 0, 1));
+    }
+
+    private static async Task SpeakWindowsAsync(VoiceChoice choice, string text, VoiceSettings settings, CancellationToken token)
+    {
+        using var synthesizer = new SpeechSynthesizer();
+        var voice = SpeechSynthesizer.AllVoices.First(v => v.Id == choice.Id);
+        synthesizer.Voice = voice;
+        synthesizer.Options.SpeakingRate = Math.Clamp(settings.Speed, 0.5, 2.0);
+        using var synthesized = await synthesizer.SynthesizeTextToStreamAsync(text).AsTask(token);
+        var bytes = new byte[synthesized.Size];
+        using (var input = synthesized.GetInputStreamAt(0))
+        using (var reader = new Windows.Storage.Streams.DataReader(input))
+        {
+            await reader.LoadAsync((uint)synthesized.Size).AsTask(token);
+            reader.ReadBytes(bytes);
+        }
+        token.ThrowIfCancellationRequested();
+        using var wave = new WaveFileReader(new MemoryStream(bytes));
+        using var output = new WaveOutEvent { Volume = (float)Math.Clamp(settings.Volume, 0, 1) };
+        var finished = new TaskCompletionSource();
+        output.PlaybackStopped += (_, e) => { if (e.Exception != null) finished.TrySetException(e.Exception); else finished.TrySetResult(); };
+        using var registration = token.Register(() => { try { output.Stop(); } catch (Exception) { /* already stopped */ } finished.TrySetCanceled(token); });
+        output.Init(wave);
+        output.Play();
+        await finished.Task;
+    }
+}
+
+// Queues cleaned replies and speaks them one at a time. Stop() is immediate.
+internal sealed class VoiceController
+{
+    private readonly object gate = new();
+    private readonly VoiceEngine engine;
+    private readonly Queue<string> pending = new();
+    private readonly Func<bool> blocked;
+    private readonly Action<string> report;
+    private CancellationTokenSource? current;
+    private bool pumping, reportedMissing, reportedFallback;
+    private long stopEpoch;
+
+    public VoiceSettings Settings { get; private set; }
+    public bool Speaking { get { lock (gate) return pumping || current != null; } }
+    public event Action? StateChanged;
+
+    public VoiceController(string root, Func<bool> blocked, Action<string> report)
+    {
+        Settings = VoiceSettings.Load(root);
+        this.blocked = blocked;
+        this.report = report;
+        Root = root;
+        engine = new VoiceEngine(root);
+    }
+    private string Root { get; }
+
+    public IReadOnlyList<VoiceChoice> Voices() => engine.Voices();
+    public VoiceChoice? Selected() => VoicePicker.Choose(engine.Voices(), Settings.VoiceId);
+
+    public void Apply(VoiceSettings next)
+    {
+        Settings = next;
+        next.Save(Root);
+        if (!next.Enabled) Stop();
+        else if (Selected()?.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal) == true) { try { engine.PrewarmChatterbox(); } catch (Exception) { /* falls back when speaking */ } }
+        StateChanged?.Invoke();
+    }
+
+    // Replies arriving while the microphone is open or being transcribed are not spoken (they stay on screen).
+    public void Enqueue(string reply)
+    {
+        if (!Settings.Enabled || blocked()) return;
+        var spoken = VoiceText.Clean(reply);
+        if (spoken.Length == 0) return;
+        lock (gate)
+        {
+            while (pending.Count >= 2) pending.Dequeue();
+            pending.Enqueue(spoken);
+            if (pumping) return;
+            pumping = true;
+        }
+        StateChanged?.Invoke();
+        _ = Task.Run(Pump);
+    }
+
+    // The user asked for the greeting, so it is spoken even when spoken replies are off; still never while the microphone is busy.
+    public bool EnqueueGreeting()
+    {
+        if (blocked()) return false;
+        lock (gate)
+        {
+            pending.Enqueue(VoiceGreeting.SpokenText);
+            if (pumping) return true;
+            pumping = true;
+        }
+        StateChanged?.Invoke();
+        _ = Task.Run(Pump);
+        return true;
+    }
+
+    public void Stop()
+    {
+        CancellationTokenSource? active;
+        lock (gate) { stopEpoch++; pending.Clear(); active = current; }
+        try { active?.Cancel(); } catch (ObjectDisposedException) { }
+        StateChanged?.Invoke();
+    }
+
+    public VoiceEngine Engine => engine;
+
+    public Task TestAsync(VoiceSettings candidate)
+    {
+        Stop();
+        return SpeakOneAsync("Hello John. This is my voice. All systems are running.", candidate, report: true, interactive: true);
+    }
+
+    public void Shutdown() { Stop(); engine.Dispose(); }
+
+    private async Task Pump()
+    {
+        try
+        {
+            while (true)
+            {
+                string next; long epoch;
+                lock (gate) { if (pending.Count == 0) { pumping = false; break; } next = pending.Dequeue(); epoch = stopEpoch; }
+                if (blocked() || (!Settings.Enabled && next != VoiceGreeting.SpokenText)) { lock (gate) pending.Clear(); continue; }
+                await SpeakOneAsync(next, Settings, report: true, epoch);
+            }
+        }
+        finally { lock (gate) pumping = false; StateChanged?.Invoke(); }
+    }
+
+    // Supervisor-driven audition: speaks a named sample in each given voice (settings otherwise unchanged). Stop() ends it; never while blocked (mic open).
+    public bool StartSamples(IReadOnlyList<VoiceChoice> voices)
+    {
+        if (blocked() || voices.Count == 0) return false;
+        Stop();
+        long epoch;
+        lock (gate) { epoch = stopEpoch; pumping = true; }
+        StateChanged?.Invoke();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                foreach (var voice in voices)
+                {
+                    lock (gate) { if (epoch != stopEpoch) break; }
+                    if (blocked()) break;
+                    var candidate = Settings.Copy();
+                    candidate.VoiceId = voice.Id;
+                    candidate.Enabled = true;
+                    await SpeakOneAsync(VoiceCommands.SampleText(voice), candidate, report: true, epoch, interactive: true);
+                }
+            }
+            finally { lock (gate) pumping = false; StateChanged?.Invoke(); }
+        });
+        return true;
+    }
+
+    private async Task SpeakOneAsync(string text, VoiceSettings settings, bool report, long? epoch = null, bool interactive = false)
+    {
+        using var source = new CancellationTokenSource();
+        lock (gate)
+        {
+            current = source;
+            // A Stop that landed between dequeue and playback must still win.
+            if (epoch != null && epoch != stopEpoch) source.Cancel();
+        }
+        StateChanged?.Invoke();
+        try
+        {
+            await engine.SpeakAsync(text, settings, source.Token, message =>
+            {
+                if (reportedFallback) return;
+                reportedFallback = true;
+                this.report(message);
+            }, interactive);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e) when (report)
+        {
+            if (!reportedMissing) { reportedMissing = true; this.report($"Voice output unavailable: {e.Message} Replies stay on screen."); }
+        }
+        finally { lock (gate) { if (ReferenceEquals(current, source)) current = null; } StateChanged?.Invoke(); }
+    }
+}
