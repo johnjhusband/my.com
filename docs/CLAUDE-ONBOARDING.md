@@ -51,7 +51,7 @@ Each item states what happened and what to carry forward.
 - A matched wake request is held open and later segments are appended until a short pause, so a sentence split by a breath is not lost.
 - A follow-up window after a reply lets John answer without repeating the name.
 - Push-to-talk truncation: dictation sent a long recording to the recognizer in one call, and the engine only read the first thirty seconds with no error. The fix cuts long audio at the quietest moment, transcribes the pieces and joins them. Lesson: a silent limit in a dependency looks like a bug elsewhere. Find the real cause with evidence before changing code.
-- Engine decision: Parakeet (via sherpa-onnx, on the CPU) replaced Whisper as the default listener, with Whisper kept as an automatic fallback so listening never stops. Real-voice accuracy is still unproven. It needs a bake-off with real recordings.
+- Speech recognition: Whisper (Foundry Local) is the only recognizer for dictation and Listen mode. Parakeet was removed in 0.16.3 by John's decision.
 
 **Updates and recovery.**
 - Updates are staged only when the app is idle, then installed and relaunched with the conversation intact.

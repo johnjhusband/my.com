@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace MyDot;
 
-// Self-tests for the memory/speech economy features: Whisper idle residency, single-engine opt-in, WER harness, worker limits,
+// Self-tests for the memory/speech economy features: Whisper idle residency, worker limits,
 // Copilot session pruning and the per-session memory report. Synthetic data only; no microphone, audio device or models.
 internal static class SpeechEconomySelfTests
 {
@@ -12,9 +12,6 @@ internal static class SpeechEconomySelfTests
     {
         CheckDefaults(tests);
         CheckResidency(tests);
-        CheckWer(tests);
-        CheckCompare(tests);
-        CheckSpeechTest(tests);
         CheckWorkerLimits(testRoot, tests);
         CheckPrune(tests);
         CheckMemoryReport(tests);
@@ -41,7 +38,7 @@ internal static class SpeechEconomySelfTests
             File.Copy(Path.Combine(model, "test_wavs", "test_keywords.txt"), Path.Combine(temp, "keywords.txt"));
             using var detector = new SherpaKeywordDetector(temp);
             using var gate = new SileroSpeechGate(vad);
-            var speech = SherpaTranscriber.ReadSamples(sample);
+            var speech = SherpaKeywordDetector.ReadSamples(sample);
             var silence = new float[16000 * 3];
             Expect(detector.Detect(speech), "the spotter must find 'light up' in the model's sample clip");
             Expect(!detector.Detect(silence), "the spotter must not fire on silence");
@@ -54,12 +51,10 @@ internal static class SpeechEconomySelfTests
     private static void CheckDefaults(List<string> tests)
     {
         var s = new ListeningSettings();
-        Expect(s.WhisperIdleMinutes == 10 && !s.ParakeetOnly && !s.KeywordSpotter, "new settings defaults");
-        Expect(!SingleEngine.Effective(s), "single engine must be off by default");
-        Expect(!SingleEngine.Effective(new ListeningSettings { ParakeetOnly = true }), "single engine needs the recording notice acknowledged");
+        Expect(s.WhisperIdleMinutes == 10 && !s.KeywordSpotter, "new settings defaults");
         var speech = new LocalSpeech(Path.Combine(Path.GetTempPath(), "mydot-none-" + Guid.NewGuid().ToString("N")));
         Expect(!speech.Ready && !speech.CanReload, "a fresh LocalSpeech has nothing to reload");
-        tests.Add("Speech economy defaults: Whisper idle unload 10 min, Parakeet-only OFF (needs consent), keyword spotter OFF.");
+        tests.Add("Speech economy defaults: Whisper idle unload 10 min, keyword spotter OFF.");
     }
 
     private static void CheckResidency(List<string> tests)
@@ -73,83 +68,13 @@ internal static class SpeechEconomySelfTests
         Expect(!WhisperResidency.ShouldUnload(ListenState.Off, true, true, 10, since, since, now), "never unload while busy");
         Expect(!WhisperResidency.ShouldUnload(ListenState.Off, true, false, 0, since, since, now), "0 minutes means never unload");
         Expect(!WhisperResidency.ShouldUnload(ListenState.Paused, true, false, 10, since, now.AddMinutes(-1), now), "recent use resets the idle clock");
-        Expect(WhisperResidency.ShouldReload(ListenState.Listening, false, true, false, false, TimeSpan.Zero), "reload when listening needs Whisper and Parakeet cannot serve");
-        Expect(!WhisperResidency.ShouldReload(ListenState.Listening, false, true, true, false, TimeSpan.FromMinutes(1)), "Parakeet ready: no Whisper reload");
-        Expect(!WhisperResidency.ShouldReload(ListenState.Listening, false, true, false, true, TimeSpan.FromSeconds(5)), "Parakeet loading gets a grace period");
-        Expect(WhisperResidency.ShouldReload(ListenState.Listening, false, true, false, true, TimeSpan.FromSeconds(60)), "grace ends");
-        Expect(!WhisperResidency.ShouldReload(ListenState.Private, false, true, false, false, TimeSpan.Zero), "no reload while Private");
+        Expect(WhisperResidency.ShouldReload(ListenState.Listening, false, true), "reload when listening needs Whisper and it is unloaded");
+        Expect(!WhisperResidency.ShouldReload(ListenState.Listening, true, true) && !WhisperResidency.ShouldReload(ListenState.Listening, false, false), "no reload when loaded or not reloadable");
+        Expect(!WhisperResidency.ShouldReload(ListenState.Private, false, true), "no reload while Private");
         Expect(WhisperResidency.NormalizeMinutes(-3) == 0 && WhisperResidency.NormalizeMinutes(9999) == 240, "minutes are clamped");
-        tests.Add("Whisper idle residency policy: unloads only when Private/Off/Paused and idle, never while Listening/Dictating/busy; 0 disables; reload rules with Parakeet grace.");
+        tests.Add("Whisper idle residency policy: unloads only when Private/Off/Paused and idle, never while Listening/Dictating/busy; 0 disables; reload when listening needs it.");
     }
 
-    private static void CheckWer(List<string> tests)
-    {
-        Expect(WordErrorRate.Compute("the cat sat", "The cat sat.").Errors == 0, "case and punctuation are ignored");
-        var sub = WordErrorRate.Compute("the cat sat on the mat", "the cat sit on the mat");
-        Expect(sub.Errors == 1 && sub.Substitutions == 1 && Math.Abs(sub.Rate - 1.0 / 6) < 1e-9, "one substitution");
-        var del = WordErrorRate.Compute("one two three four", "one three four");
-        Expect(del.Deletions == 1 && del.Errors == 1, "one deletion");
-        var ins = WordErrorRate.Compute("one two", "one two three");
-        Expect(ins.Insertions == 1 && ins.Errors == 1, "one insertion");
-        Expect(WordErrorRate.Compute("hello world", "").Rate == 1, "empty hypothesis is 100% WER");
-        Expect(WordErrorRate.Compute("don't stop", "don\u2019t stop").Errors == 0, "curly apostrophes are normalised");
-        tests.Add("Word error rate: substitutions, deletions, insertions, case/punctuation/apostrophe normalisation.");
-    }
-
-    private static void CheckCompare(List<string> tests)
-    {
-        var folder = Path.Combine(Path.GetTempPath(), "mydot-compare-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(folder);
-        try
-        {
-            File.WriteAllBytes(Path.Combine(folder, "a.wav"), new byte[44]); File.WriteAllText(Path.Combine(folder, "a.txt"), "open the pod bay doors");
-            File.WriteAllBytes(Path.Combine(folder, "b.wav"), new byte[44]); File.WriteAllText(Path.Combine(folder, "b.txt"), "what time is it");
-            File.WriteAllBytes(Path.Combine(folder, "c.wav"), new byte[44]); // no reference: skipped
-            var perfect = new ComparisonEngine("perfect", (wav, _) => Task.FromResult(Path.GetFileNameWithoutExtension(wav) == "a" ? "Open the pod bay doors." : "what time is it"));
-            var flawed = new ComparisonEngine("flawed", (wav, _) => Task.FromResult(Path.GetFileNameWithoutExtension(wav) == "a" ? "open the bay doors" : "what time is it"));
-            var broken = new ComparisonEngine("broken", (_, _) => throw new InvalidOperationException("no model"));
-            var report = SpeechCompare.RunAsync(folder, new[] { perfect, flawed, broken }, default).GetAwaiter().GetResult();
-            Expect(report.Clips == 2 && report.Skipped.Count == 1, "clips without a reference are skipped");
-            var p = report.Engines[0]; var f = report.Engines[1]; var b = report.Engines[2];
-            Expect(p.Errors == 0 && p.Wer == 0, "perfect engine has WER 0");
-            Expect(f.Errors == 1 && f.Words == 9 && Math.Abs(f.Wer - Math.Round(1.0 / 9, 4)) < 1e-9, "flawed engine counts its deletion");
-            Expect(b.Failed == 2 && b.Wer == 1, "a failing engine scores 100% and is reported as failed");
-            var markdown = SpeechCompare.ToMarkdown(report);
-            Expect(markdown.Contains("perfect") && markdown.Contains("flawed") && markdown.Contains("Skipped"), "markdown report lists engines and skips");
-            using var json = JsonDocument.Parse(SpeechCompare.ToJson(report));
-            Expect(json.RootElement.GetProperty("Engines").GetArrayLength() == 3, "json report has every engine");
-        }
-        finally { try { Directory.Delete(folder, true); } catch { } }
-        tests.Add("Speech comparison harness (fake engines, temp folder): per-engine WER, skipped clips without reference text, engine failure counted as 100%, markdown and JSON output.");
-    }
-
-    // Guided speech test: sentence file parsing, clip folder layout, and the plain recommendation. No microphone is opened.
-    private static void CheckSpeechTest(List<string> tests)
-    {
-        var parsed = SpeechRecord.ParseSentences(new[] { "# comment", "  Cortana, stop  ", "", "Second one" });
-        Expect(parsed.Count == 2 && parsed[0] == "Cortana, stop" && SpeechRecord.ClipName(0) == "001", "sentence parser skips comments and blanks");
-        var folder = Path.Combine(Path.GetTempPath(), "mydot-record-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            SpeechRecord.WriteClip(folder, 2, new byte[32000], "Cortana, what time is it");
-            Expect(File.Exists(Path.Combine(folder, "003.wav")) && File.ReadAllText(Path.Combine(folder, "003.txt")) == "Cortana, what time is it", "clip and reference are written together");
-            using var reader = new NAudio.Wave.WaveFileReader(Path.Combine(folder, "003.wav"));
-            Expect(reader.WaveFormat.SampleRate == 16000 && reader.WaveFormat.Channels == 1 && reader.WaveFormat.BitsPerSample == 16, "clips are 16 kHz mono 16-bit");
-            Expect(SpeechCompare.Discover(folder).Count == 1, "the compare harness finds the recorded clip");
-        }
-        finally { try { Directory.Delete(folder, true); } catch { } }
-        ComparisonReport Report(double parakeetErrors, double whisperErrors, int clips = 25)
-        {
-            EngineReport Engine(string name, int errors) => new(name, clips, 0, errors, 1000, errors / 1000.0, errors, 0, 0, 10, 100,
-                Enumerable.Range(0, clips).Select(i => new ClipResult("x.wav", i < 5 ? "Cortana stop" : "hello there", "", i == 10 ? errors : 0, 2, 0, 1, null)).ToList());
-            return new ComparisonReport(DateTime.UtcNow, "t", clips, new List<EngineReport> { Engine("Whisper (x)", (int)whisperErrors), Engine("Parakeet", (int)parakeetErrors) }, new List<string>());
-        }
-        Expect(SpeechCompare.Recommend(Report(5, 5, 10)).StartsWith("Not enough data"), "too few clips gives no verdict");
-        Expect(SpeechCompare.Recommend(Report(0, 0)).Contains("single engine"), "equal accuracy recommends Parakeet alone");
-        Expect(SpeechCompare.Recommend(Report(50, 5)).Contains("Keep Whisper"), "clearly worse Parakeet keeps Whisper");
-        Expect(SpeechCompare.Recommend(Report(16, 5)).Contains("Too close"), "small gap keeps both");
-        tests.Add("Guided speech test: sentence parsing, 16 kHz clip layout with matching reference, and the Parakeet versus Whisper recommendation thresholds (no microphone).");
-    }
     private static void CheckWorkerLimits(string testRoot, List<string> tests)
     {
         var root = Path.Combine(testRoot, "worker-limits-" + Guid.NewGuid().ToString("N"));

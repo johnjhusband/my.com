@@ -93,7 +93,6 @@ internal sealed partial class MainForm : Form
             }
             catch { }
         }
-        gauges["parakeetState"] = sherpa?.State.ToString();
         var states = taskData.Values.Select(t => t.GetProperty("state").GetString()).ToList();
         gauges["warmWorkers"] = states.Count(s => s == "idle-warm");
         gauges["liveWorkers"] = states.Count(s => s is "idle-warm" or "starting" or "running" or "awaiting-approval");
@@ -738,7 +737,7 @@ internal sealed partial class MainForm : Form
             var token = utterance?.Token ?? lifetime.Token;
             await File.WriteAllBytesAsync(path, audio, token);
             Array.Clear(audio);
-            speechStatus.Text = speech.Ready || sherpa.Ready ? "Transcribing locally (dictation mic closed)..." : "Loading the speech model, then transcribing (dictation mic closed)...";
+            speechStatus.Text = speech.Ready ? "Transcribing locally (dictation mic closed)..." : "Loading the speech model, then transcribing (dictation mic closed)...";
             var watch = Stopwatch.StartNew();
             var text = await Task.Run(() => TranscribeDictationAsync(path, token), token);
             watch.Stop();
@@ -823,36 +822,11 @@ internal sealed partial class MainForm : Form
 
     private string lastDictationEngine = "";
 
-    // Dictation starts recording at once; the engine that will transcribe it loads in the background while the user talks.
-    private void BeginDictationEngineLoad()
-    {
-        if (SingleEngine.Effective(listening.Settings))
-        {
-            if (!sherpa.Ready) _ = sherpa.EnsureLoadedAsync();
-            return;
-        }
-        LoadWhisperInBackground("dictation");
-    }
+    // Dictation starts recording at once; Whisper reloads in the background while the user talks if it was unloaded.
+    private void BeginDictationEngineLoad() => LoadWhisperInBackground("dictation");
 
-    // Single-engine mode: Parakeet (in chunks, like Whisper) and Whisper only if Parakeet cannot load or decode.
     private async Task<string> TranscribeDictationAsync(string path, CancellationToken token)
     {
-        if (SingleEngine.Effective(listening.Settings))
-        {
-            try
-            {
-                await sherpa.EnsureLoadedAsync(null, token).WaitAsync(token);
-                if (sherpa.Ready)
-                {
-                    lastDictationEngine = "Parakeet";
-                    var text = await DictationChunker.TranscribeAsync(path, part => Task.Run(() => sherpa.Transcribe(part, token), token), token);
-                    parakeetUnwantedSince = DateTimeOffset.UtcNow; // grace period restarts after use
-                    return text;
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch { /* Whisper below */ }
-        }
         lastDictationEngine = speech.ActiveProfile?.Label ?? SpeechProfiles.Load(root).Label;
         return await speech.TranscribeAsync(path, token);
     }
@@ -862,13 +836,6 @@ internal sealed partial class MainForm : Form
         if (exiting || preparingSpeech || transcribing || recorder.IsOpen) return;
         if (speechOptions.SelectedItem is not SpeechProfile profile) return;
         if (speech.ActiveProfile?.Id == profile.Id) return;
-        if (startup && SingleEngine.DeferWhisperAtStartup(listening.Settings))
-        {
-            speech.Defer(profile);
-            speechStatus.Text = "Parakeet is the single speech engine; Whisper loads only if needed. Dictation mic closed.";
-            UpdateSpeechControls();
-            return;
-        }
         preparingSpeech = true;
         UpdateSpeechControls();
         var privateBefore = Process.GetCurrentProcess().PrivateMemorySize64;

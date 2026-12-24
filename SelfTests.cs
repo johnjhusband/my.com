@@ -98,7 +98,6 @@ internal static class SelfTests
                 CheckVoice(testRoot, tests);
                 ListeningSelfTests.Run(testRoot, tests);
                 SpeechEconomySelfTests.Run(testRoot, tests);
-                SherpaSelfTests.Run(root, tests);
                 ScreenSelfTests.Run(testRoot, tests);
             }
             finally
@@ -423,15 +422,9 @@ internal static class SelfTests
 
     private static void CheckMemoryResidency(List<string> tests)
     {
-        var now = DateTimeOffset.UtcNow;
-        if (ParakeetResidency.Wanted(ListenState.Private) || ParakeetResidency.Wanted(ListenState.Off) || !ParakeetResidency.Wanted(ListenState.Listening) || !ParakeetResidency.Wanted(ListenState.Dictating))
-            throw new Exception("Parakeet residency states wrong.");
-        if (ParakeetResidency.ShouldUnload(ListenState.Private, now - TimeSpan.FromMinutes(1), now) || !ParakeetResidency.ShouldUnload(ListenState.Private, now - TimeSpan.FromMinutes(4), now)
-            || ParakeetResidency.ShouldUnload(ListenState.Listening, now - TimeSpan.FromMinutes(10), now) || ParakeetResidency.ShouldUnload(ListenState.Off, null, now))
-            throw new Exception("Parakeet unload grace period wrong.");
         var tree = ProcessTree.Descendants(1, new[] { (1, 0), (2, 1), (3, 2), (4, 9), (5, 3) });
         if (!tree.OrderBy(x => x).SequenceEqual(new[] { 2, 3, 5 })) throw new Exception("Process tree walk wrong: " + string.Join(",", tree));
-        tests.Add("Parakeet is wanted only while Listening/Dictating and unloads after 3 minutes of Private/Off; process-tree walk finds descendants.");
+        tests.Add("Process-tree walk finds descendants.");
     }
 
     private static void CheckNoWordsDropped(List<string> tests)

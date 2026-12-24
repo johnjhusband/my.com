@@ -9,7 +9,6 @@ namespace MyDot;
 internal sealed partial class MainForm
 {
     private ListeningController listening = null!;
-    private SherpaTranscriber sherpa = null!;
     private readonly MeetingMonitor meeting = new();
     private readonly HotKey privacyHotkey = new(0x4D46);
     private readonly Panel listenBanner = new() { Dock = DockStyle.Top, Height = 50 };
@@ -35,7 +34,6 @@ internal sealed partial class MainForm
 
     private void CreateListening()
     {
-        sherpa = new SherpaTranscriber(root);
         listening = new ListeningController(new ListeningOptions
         {
             Directory = Path.Combine(root, "data", "listening"),
@@ -43,18 +41,17 @@ internal sealed partial class MainForm
             StatusPath = Path.Combine(root, "data", "listening-status.json"),
             OpenEndpoint = () => new MicrophoneEndpoint(),
             DefaultDeviceId = DefaultCaptureId,
-            Transcriber = new ListeningEngineTranscriber(new LocalSpeechTranscriber(speech), sherpa, () => listening is null ? ListeningEngineTranscriber.Auto : ListeningEngineTranscriber.Effective(listening.Settings)),
+            Transcriber = new LocalSpeechTranscriber(speech),
             Meeting = meeting,
             AppSpeaking = () => voice.Speaking,
             Dictating = () => recorder.IsOpen || transitioning || transcribing || exiting,
             OnWake = text => OnUi(() => { _ = SendWakeRequestAsync(text); }),
             WakeVote = samples => CurrentWakeVoter()?.Vote(samples) ?? false
         });
-        listening.StateChanged += () => OnUi(() => { UpdateListeningUi(); StartParakeetIfWanted(); ManageWhisper(); });
-        StartParakeetIfWanted();
-        parakeetIdle.Interval = 30_000;
-        parakeetIdle.Tick += (_, _) => { UnloadParakeetIfIdle(); ManageWhisper(); };
-        parakeetIdle.Start();
+        listening.StateChanged += () => OnUi(() => { UpdateListeningUi(); ManageWhisper(); });
+        residencyTimer.Interval = 30_000;
+        residencyTimer.Tick += (_, _) => ManageWhisper();
+        residencyTimer.Start();
         privacyHotkey.Pressed += () => OnUi(TogglePrivacyUi);
         flash.Tick += (_, _) =>
         {
@@ -65,7 +62,6 @@ internal sealed partial class MainForm
         };
     }
 
-    private DateTimeOffset? parakeetUnwantedSince;
     private WakeVoter? wakeVoter;
     private bool wakeVoterTried;
     private readonly object wakeVoterGate = new();
@@ -86,63 +82,29 @@ internal sealed partial class MainForm
             return wakeVoter;
         }
     }
-    private readonly System.Windows.Forms.Timer parakeetIdle = new();
+    private readonly System.Windows.Forms.Timer residencyTimer = new();
 
-    // Downloads (first use only) and loads Parakeet in the background when the engine is Automatic and listening is active.
-    // Never before the recording notice is acknowledged, and not while Private/Off (Whisper covers any wake request meanwhile).
-    private void StartParakeetIfWanted()
-    {
-        var s = listening.Settings;
-        if (ListeningEngineTranscriber.Effective(s) != ListeningEngineTranscriber.Auto || !s.Enabled || s.ConsentAcknowledgedUtc == null) return;
-        if (Environment.GetEnvironmentVariable("MYDOT_NO_PARAKEET") == "1") return;
-        if (!ParakeetResidency.Wanted(listening.Info.State)) { parakeetUnwantedSince ??= DateTimeOffset.UtcNow; return; }
-        parakeetUnwantedSince = null;
-        if (sherpa.State is SherpaTranscriber.LoadState.Ready or SherpaTranscriber.LoadState.Loading or SherpaTranscriber.LoadState.Downloading) return;
-        var before = Process.GetCurrentProcess().PrivateMemorySize64;
-        var clock = Stopwatch.StartNew();
-        sherpa.EnsureLoadedAsync().ContinueWith(_ =>
-        {
-            var grew = (Process.GetCurrentProcess().PrivateMemorySize64 - before) / 1048576.0;
-            telemetry?.Event("model-load", ("model", "parakeet"), ("ok", sherpa.Ready), ("seconds", Math.Round(clock.Elapsed.TotalSeconds, 1)), ("privateDeltaMB", Math.Round(grew, 1)));
-        }, TaskScheduler.Default);
-    }
-
-    private void UnloadParakeetIfIdle()
-    {
-        if (DictationBusy) return;
-        if (!sherpa.Ready || !ParakeetResidency.ShouldUnload(listening.Info.State, parakeetUnwantedSince, DateTimeOffset.UtcNow)) return;
-        var before = Process.GetCurrentProcess().PrivateMemorySize64;
-        sherpa.Dispose();
-        GC.Collect();
-        var freed = (before - Process.GetCurrentProcess().PrivateMemorySize64) / 1048576.0;
-        telemetry?.Event("model-unload", ("model", "parakeet"), ("privateDeltaMB", Math.Round(-freed, 1)), ("state", listening.Info.State.ToString()));
-    }
-
-    private DateTimeOffset? whisperUnneededSince, parakeetWantedSince;
+    private DateTimeOffset? whisperUnneededSince;
     private int whisperOp;
     private bool DictationBusy => recorder.IsOpen || transitioning || transcribing || preparingSpeech || exiting;
 
     // Releases Foundry Whisper after the idle period outside Listening/Dictating, and brings it back when listening needs it
-    // and Parakeet cannot serve. Dictation reloads it itself (see LoadWhisperInBackground), so no recording is ever refused.
+    // and it is not loaded. Dictation reloads it itself (see LoadWhisperInBackground), so no recording is ever refused.
     private void ManageWhisper()
     {
         if (listening == null || exiting || IsDisposed) return;
         var state = listening.Info.State;
         var settings = listening.Settings;
         var now = DateTimeOffset.UtcNow;
-        if (ParakeetResidency.Wanted(state)) { whisperUnneededSince = null; parakeetWantedSince ??= now; }
-        else { whisperUnneededSince ??= now; parakeetWantedSince = null; }
+        if (WhisperResidency.Wanted(state)) whisperUnneededSince = null;
+        else whisperUnneededSince ??= now;
         if (Volatile.Read(ref whisperOp) != 0) return;
         if (WhisperResidency.ShouldUnload(state, speech.Ready, DictationBusy, settings.WhisperIdleMinutes, whisperUnneededSince, new DateTimeOffset(speech.LastUsedUtc), now))
         {
             _ = UnloadWhisperAsync(state, settings.WhisperIdleMinutes);
             return;
         }
-        var parakeetAllowed = ListeningEngineTranscriber.Effective(settings) == ListeningEngineTranscriber.Auto && settings.Enabled && settings.ConsentAcknowledgedUtc != null
-            && Environment.GetEnvironmentVariable("MYDOT_NO_PARAKEET") != "1";
-        var parakeetLoading = parakeetAllowed && sherpa.State is SherpaTranscriber.LoadState.NotStarted or SherpaTranscriber.LoadState.Loading or SherpaTranscriber.LoadState.Downloading;
-        var parakeetUsable = parakeetAllowed && sherpa.Ready;
-        if (WhisperResidency.ShouldReload(state, speech.Ready, speech.CanReload, parakeetUsable, parakeetLoading, now - (parakeetWantedSince ?? now)))
+        if (WhisperResidency.ShouldReload(state, speech.Ready, speech.CanReload))
             LoadWhisperInBackground("listening");
     }
 
@@ -433,30 +395,13 @@ internal sealed partial class MainForm
         var endLabel = new Label { Text = "Request end pause (seconds; 0 submits at once):", AutoSize = true, Margin = new Padding(3, 10, 3, 0) };
         var endPause = new NumericUpDown { Minimum = 0, Maximum = 30, DecimalPlaces = 1, Increment = 0.5M, Value = (decimal)Math.Clamp(s.RequestEndSeconds, 0, 30), Width = 90, AccessibleName = "Request end pause in seconds" };
         endPause.ValueChanged += (_, _) => listening.Configure(x => x.RequestEndSeconds = (double)endPause.Value);
-        var engineLabel = new Label { Text = "Listening engine:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) };
-        var engine = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 460, AccessibleName = "Listening engine" };
-        engine.Items.AddRange(new object[] { "Automatic: Parakeet, falling back to Whisper (default)", "Whisper only" });
-        engine.SelectedIndex = ListeningEngineTranscriber.Normalize(s.Engine) == ListeningEngineTranscriber.WhisperOnly ? 1 : 0;
-        engine.SelectedIndexChanged += (_, _) =>
-        {
-            listening.Configure(x => x.Engine = engine.SelectedIndex == 1 ? ListeningEngineTranscriber.WhisperOnly : ListeningEngineTranscriber.Auto);
-            sherpa.ResetFailure();
-            StartParakeetIfWanted();
-        };
         var whisperIdleLabel = new Label { Text = "Unload Whisper after idle (minutes; 0 = never; applies while Private/Off/Paused):", AutoSize = true, MaximumSize = wide, Margin = new Padding(3, 10, 3, 0) };
         var whisperIdle = new NumericUpDown { Minimum = 0, Maximum = 240, Value = WhisperResidency.NormalizeMinutes(s.WhisperIdleMinutes), Width = 90, AccessibleName = "Whisper idle unload in minutes" };
         whisperIdle.ValueChanged += (_, _) => listening.Configure(x => x.WhisperIdleMinutes = (int)whisperIdle.Value);
-        var parakeetOnly = new CheckBox { Text = "Use Parakeet as the only speech engine, also for dictation (default OFF; Whisper is not loaded).", Checked = s.ParakeetOnly, AutoSize = true, MaximumSize = wide };
-        parakeetOnly.CheckedChanged += (_, _) =>
-        {
-            listening.Configure(x => x.ParakeetOnly = parakeetOnly.Checked);
-            sherpa.ResetFailure();
-            StartParakeetIfWanted();
-        };
         var keywordSpotter = new CheckBox { Text = "Experimental: keyword spotter + Silero VAD vote to arm the wake word (default OFF; needs models under data\\speech\\kws).", Checked = s.KeywordSpotter, AutoSize = true, MaximumSize = wide };
         keywordSpotter.CheckedChanged += (_, _) => listening.Configure(x => x.KeywordSpotter = keywordSpotter.Checked);
-        var attribution = new Label { AutoSize = true, MaximumSize = wide, Text = "About speech recognition: " + SherpaModel.Attribution + " Models are stored under data\\speech\\sherpa (SHA-256 recorded in models.json)." };
-        foreach (var control in new Control[] { enabled, notice, resume, engineLabel, engine, whisperIdleLabel, whisperIdle, parakeetOnly, keywordSpotter, followLabel, follow, endLabel, endPause, new Label { Text = "In meetings:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) }, policy, shortcut, change, retention, keep, deleteToday, deleteAll, scope, attribution, status, close })
+        var attribution = new Label { AutoSize = true, MaximumSize = wide, Text = "About speech recognition: speech is transcribed locally by Whisper (Foundry Local). The optional keyword spotter uses sherpa-onnx (Apache-2.0) and models you place under data\\speech\\kws." };
+        foreach (var control in new Control[] { enabled, notice, resume, whisperIdleLabel, whisperIdle, keywordSpotter, followLabel, follow, endLabel, endPause, new Label { Text = "In meetings:", AutoSize = true, Margin = new Padding(3, 10, 3, 0) }, policy, shortcut, change, retention, keep, deleteToday, deleteAll, scope, attribution, status, close })
             flow.Controls.Add(control);
         dialog.Controls.Add(flow);
         dialog.AcceptButton = close;

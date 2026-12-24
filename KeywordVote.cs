@@ -65,6 +65,18 @@ internal static class WakeVoterFactory
 
 internal sealed class SherpaKeywordDetector : IKeywordDetector
 {
+    // Decodes a wav file to float samples (used by the real-model smoke test).
+    internal static float[] ReadSamples(string path)
+    {
+        using var reader = new NAudio.Wave.AudioFileReader(path);
+        var result = new List<float>();
+        var buffer = new float[4096];
+        int count;
+        while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+            for (var i = 0; i < count; i++) result.Add(buffer[i]);
+        return result.ToArray();
+    }
+
     private readonly object sync = new();
     private readonly SherpaOnnx.KeywordSpotter spotter;
 

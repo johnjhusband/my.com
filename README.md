@@ -33,17 +33,6 @@ git switch main                                          # return from an in-pla
 
 See `CONTRIBUTING.md` for the worker release flow.
 
-## Comparing Whisper and Parakeet (offline, no microphone)
-
-Guided test (simplest): run `.\Run-SpeechTest.ps1` from the myDot folder. A console window shows the 25 sentences in `tests\speech-test-sentences.txt` one at a time; press Enter, read the sentence aloud, press Enter again (`r` redoes, `s` skips, `q` quits and resumes later). Clips are saved only under `data\speech-test` (never uploaded or committed). It then compares both engines (downloading the Parakeet model once if needed) and prints word error rate, decode time and a plain recommendation. `-CompareOnly` re-runs just the comparison. Needs a myDot build that includes `--speech-record`.
-
-Manual route:
-
-1. Turn on **Settings > Listening > Keep audio for diagnosis** and talk normally. Segments are saved UNENCRYPTED under `data\listening\debug` and deleted after 24 hours, so copy the ones you want right away.
-2. Put the WAV files in a folder and write the words actually spoken in a same-named text file (`clip1.wav` + `clip1.txt`). Clips without a `.txt` are skipped.
-3. Run `myDot.exe --speech-compare <folder> [--engines whisper,parakeet] [--out <folder>] [--download-parakeet]`. It prints and writes `speech-compare.md` and `speech-compare.json` with word error rate (substitutions, deletions, insertions) and decode time per engine and per clip. Parakeet is skipped when its model is not installed unless `--download-parakeet` is given.
-4. If Parakeet wins, tick **Use Parakeet as the only speech engine** in Listening settings. The default is unchanged (Whisper stays the dictation engine).
-
 ## Maintenance commands
 
 All are read-only unless stated; none runs automatically.

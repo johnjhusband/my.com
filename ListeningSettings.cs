@@ -18,14 +18,10 @@ internal sealed class ListeningSettings
     public int PrivacyKey { get; set; } = (int)Keys.P;
     public DateTime? ConsentAcknowledgedUtc { get; set; }
     public int FollowUpSeconds { get; set; } = 30; // conversation window after a reply; 0 disables
-    public string Engine { get; set; } = "auto";   // "auto" = Parakeet with Whisper fallback; "whisper" = Whisper only
 
     // Minutes in Private/Off/Paused/Meeting/No mic with no dictation before the Foundry Whisper model is unloaded (frees ~1 GB).
     // It reloads on demand and audio captured meanwhile is kept and transcribed afterwards. 0 = never unload.
     public int WhisperIdleMinutes { get; set; } = 10;
-
-    // Opt-in single engine: Parakeet transcribes dictation and listening; Whisper loads only if Parakeet cannot. Default OFF.
-    public bool ParakeetOnly { get; set; }
 
     // Opt-in wake-word phase 2: sherpa-onnx keyword spotter and Silero VAD vote alongside the text matcher. Default OFF.
     public bool KeywordSpotter { get; set; }
