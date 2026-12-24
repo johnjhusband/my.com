@@ -734,22 +734,58 @@ internal sealed class VoiceEngine : IDisposable
     private async Task SpeakKokoroAsync(KokoroVoice voice, string text, VoiceSettings settings, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var wav = await RenderKokoroToTempAsync(voice, text, settings, token);
+        try { await PlayWavAsync(wav, settings, token); }
+        finally { DeleteQuietly(wav); }
+    }
+
+    private async Task<string> RenderKokoroToTempAsync(KokoroVoice voice, string text, VoiceSettings settings, CancellationToken token)
+    {
         var wav = Path.Combine(Path.GetTempPath(), $"myDot-tts-{Guid.NewGuid():N}.wav");
         try
         {
-            using (var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token))
-            {
-                watchdog.CancelAfter(TimeSpan.FromSeconds(90));
-                try { await RenderKokoroAsync(voice, text, settings.Speed, wav, watchdog.Token); }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("Kokoro took too long."); }
-            }
+            using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
+            watchdog.CancelAfter(TimeSpan.FromSeconds(90));
+            try { await RenderKokoroAsync(voice, text, settings.Speed, wav, watchdog.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("Kokoro took too long."); }
             token.ThrowIfCancellationRequested();
-            using var reader = new AudioFileReader(wav) { Volume = (float)Math.Clamp(settings.Volume, 0, 1) };
-            await PlayAsync(reader, token);
+            return wav;
         }
-        finally { try { File.Delete(wav); } catch (IOException) { /* temp file, removed later */ } }
+        catch { DeleteQuietly(wav); throw; }
     }
 
+    private static async Task PlayWavAsync(string wav, VoiceSettings settings, CancellationToken token)
+    {
+        using var reader = new AudioFileReader(wav) { Volume = (float)Math.Clamp(settings.Volume, 0, 1) };
+        await PlayAsync(reader, token);
+    }
+
+    private static void DeleteQuietly(string path) { try { File.Delete(path); } catch (IOException) { /* temp file, removed later */ } }
+
+    // Speaks the chunks of one reply in order. With a Kokoro voice the next chunk is synthesized while the current one plays,
+    // so long replies have no gaps; a pipeline failure falls back to the per-chunk path (and its voice fallback) for the rest.
+    public async Task SpeakChunksAsync(IReadOnlyList<string> chunks, VoiceSettings settings, CancellationToken token, Action<string>? notice, Func<bool> proceed)
+    {
+        var done = 0;
+        var chosen = VoicePicker.Choose(Voices(), settings.VoiceId);
+        var kokoro = chosen == null ? null : KokoroVoices().FirstOrDefault(v => v.Id == chosen.Id);
+        if (kokoro != null && chunks.Count > 1)
+        {
+            try
+            {
+                await SpeechPipeline.RunAsync(chunks, (text, ct) => RenderKokoroToTempAsync(kokoro, text, settings, ct),
+                    (wav, ct) => PlayWavAsync(wav, settings, ct), DeleteQuietly, token, proceed, n => done = n);
+                return;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { /* continue below with the chunks not yet spoken */ }
+        }
+        for (var i = done; i < chunks.Count; i++)
+        {
+            if (!proceed()) return;
+            await SpeakAsync(chunks[i], settings, token, notice);
+        }
+    }
     private static async Task PlayAsync(IWaveProvider source, CancellationToken token, float volume = 1f)
     {
         using var output = new WaveOutEvent { Volume = volume, DesiredLatency = 200, NumberOfBuffers = 4 };
@@ -943,6 +979,13 @@ internal sealed class VoiceController
             {
                 string[] next; long epoch;
                 lock (gate) { if (pending.Count == 0) { pumping = false; break; } next = pending.Dequeue(); epoch = stopEpoch; }
+                if (next.Length > 1)
+                {
+                    lock (gate) { if (epoch != stopEpoch) continue; }
+                    if (blocked() || !Settings.Enabled) { lock (gate) pending.Clear(); continue; }
+                    await SpeakReplyAsync(next, epoch);
+                    continue;
+                }
                 foreach (var chunk in next)
                 {
                     lock (gate) { if (epoch != stopEpoch) break; }
@@ -981,6 +1024,32 @@ internal sealed class VoiceController
         return true;
     }
 
+    private async Task SpeakReplyAsync(string[] chunks, long epoch)
+    {
+        using var source = new CancellationTokenSource();
+        lock (gate)
+        {
+            current = source;
+            if (epoch != stopEpoch) source.Cancel();
+        }
+        StateChanged?.Invoke();
+        try
+        {
+            await engine.SpeakChunksAsync(chunks, Settings, source.Token, message =>
+            {
+                if (reportedFallback) return;
+                reportedFallback = true;
+                this.report(message);
+            }, () => { lock (gate) { if (epoch != stopEpoch) return false; } return !blocked() && Settings.Enabled; });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception e)
+        {
+            if (!reportedMissing) { reportedMissing = true; this.report($"Voice output unavailable: {e.Message} Replies stay on screen."); }
+        }
+        finally { lock (gate) { if (ReferenceEquals(current, source)) current = null; } StateChanged?.Invoke(); }
+    }
+
     private async Task SpeakOneAsync(string text, VoiceSettings settings, bool report, long? epoch = null, bool interactive = false)
     {
         using var source = new CancellationTokenSource();
@@ -1006,5 +1075,39 @@ internal sealed class VoiceController
             if (!reportedMissing) { reportedMissing = true; this.report($"Voice output unavailable: {e.Message} Replies stay on screen."); }
         }
         finally { lock (gate) { if (ReferenceEquals(current, source)) current = null; } StateChanged?.Invoke(); }
+    }
+}
+
+// Synthesizes chunk N+1 while chunk N plays. Pure orchestration so it can be tested with fakes (no audio).
+internal static class SpeechPipeline
+{
+    public static async Task RunAsync<T>(IReadOnlyList<string> chunks, Func<string, CancellationToken, Task<T>> synthesize,
+        Func<T, CancellationToken, Task> play, Action<T> dispose, CancellationToken token, Func<bool>? proceed = null, Action<int>? played = null)
+    {
+        if (chunks.Count == 0) return;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<T>? next = Task.Run(() => synthesize(chunks[0], cts.Token), cts.Token);
+        try
+        {
+            for (var i = 0; i < chunks.Count; i++)
+            {
+                var item = await next!.ConfigureAwait(false);
+                next = null;
+                try
+                {
+                    if (proceed != null && !proceed()) return;
+                    token.ThrowIfCancellationRequested();
+                    if (i + 1 < chunks.Count) { var text = chunks[i + 1]; next = Task.Run(() => synthesize(text, cts.Token), cts.Token); }
+                    await play(item, token).ConfigureAwait(false);
+                    played?.Invoke(i + 1);
+                }
+                finally { dispose(item); }
+            }
+        }
+        finally
+        {
+            cts.Cancel();
+            if (next != null) { try { dispose(await next.ConfigureAwait(false)); } catch (Exception) { /* cancelled or failed, nothing to clean */ } }
+        }
     }
 }

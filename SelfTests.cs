@@ -83,6 +83,8 @@ internal static class SelfTests
                 CheckWindow(testRoot, tests);
                 CheckContinuity(testRoot, tests);
                 CheckConversationView(tests);
+                CheckIncrementalView(tests);
+                CheckSpeechPipeline(tests);
                 CheckGreeting(tests);
                 CheckUpdateValidation(testRoot, tests);
                 CheckUpdateSafety(tests);
@@ -323,9 +325,59 @@ internal static class SelfTests
         var off = !ComposerSettings.AutoSendOnMicOff(root);
         File.Delete(Path.Combine(root, "data", "composer-settings.json"));
         if (!off || !ComposerSettings.AutoSendOnMicOff(root)) throw new Exception("Auto-send setting did not persist/reset.");
+        if (ComposerSettings.StopLabel(true) != "Stop and submit" || ComposerSettings.StopLabel(false) == "Stop and submit" ||
+            ComposerSettings.DictatingLabel(false).Contains("submit"))
+            throw new Exception("Stop label does not follow the auto-send setting.");
         tests.Add("Enter sends, Alt/Shift+Enter newline, empty rule, dictation append, auto-send setting default ON and persistence.");
     }
 
+    // An appended message must leave every earlier rendered item equal so the form only redraws the tail.
+    private static void CheckIncrementalView(List<string> tests)
+    {
+        var t0 = DateTimeOffset.Parse("2026-12-23T10:00:00-05:00");
+        var entries = new List<ConversationEntry>();
+        for (var i = 0; i < 200; i++)
+        {
+            entries.Add(new("u" + i, "You", "question " + i, t0.AddMinutes(i * 2)));
+            entries.Add(new("a" + i, "myDot", "answer " + i, t0.AddMinutes(i * 2 + 1)));
+        }
+        var before = ConversationView.Build(entries, true, new HashSet<string>());
+        entries.Add(new("u200", "You", "next question", t0.AddMinutes(400)));
+        entries.Add(new("a200", "myDot", "next answer", t0.AddMinutes(401)));
+        var after = ConversationView.Build(entries, true, new HashSet<string>());
+        var common = 0;
+        while (common < before.Count && before[common].Equals(after[common])) common++;
+        if (common < before.Count - 1) throw new Exception($"Appending changed {before.Count - common} earlier items; render would not be incremental.");
+        if (after.Count != before.Count + 2) throw new Exception("Appended turn did not add exactly two items.");
+        tests.Add("Conversation append leaves earlier items unchanged (only the old latest answer restyles), so render stays incremental.");
+    }
+
+    private static void CheckSpeechPipeline(List<string> tests)
+    {
+        var log = new List<string>();
+        var chunks = new[] { "one", "two", "three" };
+        SpeechPipeline.RunAsync(chunks,
+            async (text, ct) => { log.Add("synth-start " + text); await Task.Delay(40, ct); log.Add("synth-end " + text); return text; },
+            async (item, ct) => { log.Add("play-start " + item); await Task.Delay(120, ct); log.Add("play-end " + item); },
+            item => log.Add("dispose " + item), CancellationToken.None).GetAwaiter().GetResult();
+        var order = string.Join(",", log);
+        if (log.IndexOf("synth-start two") > log.IndexOf("play-end one") || log.IndexOf("synth-start two") < log.IndexOf("play-start one") - 1)
+            throw new Exception("Next chunk was not synthesized while the current one played: " + order);
+        if (log.IndexOf("synth-end three") > log.IndexOf("play-end two")) throw new Exception("Third chunk was not ready before the second finished: " + order);
+        if (log.Count(l => l.StartsWith("dispose")) != 3) throw new Exception("Chunks were not all disposed: " + order);
+        // Cancellation during playback disposes everything, including a chunk synthesized ahead.
+        log.Clear();
+        using var cts = new CancellationTokenSource();
+        try
+        {
+            SpeechPipeline.RunAsync(chunks, async (text, ct) => { await Task.Delay(10, ct); return text; },
+                async (item, ct) => { cts.CancelAfter(30); await Task.Delay(1000, ct); }, item => log.Add("dispose " + item), cts.Token).GetAwaiter().GetResult();
+            throw new Exception("Cancelled pipeline completed.");
+        }
+        catch (OperationCanceledException) { }
+        if (log.Count != 2) throw new Exception("Cancelled pipeline leaked chunks: " + string.Join(",", log));
+        tests.Add("Speech pipeline synthesizes the next chunk during playback (fakes, no audio) and cleans up on cancel.");
+    }
     private static void CheckClipboardImages(List<string> tests)
     {
         var dib = new byte[40 + 16];

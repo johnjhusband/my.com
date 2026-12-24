@@ -12,6 +12,7 @@ import { readTextFile, listDirectory, loadWorkerSettings, stallSeconds } from ".
 import { normalizeReadArguments, listeningReadResult } from "./listening.mjs";
 import { ActivityLog, activityReport, clampCount, describeArguments, describePermission, redact } from "./activity.mjs";
 import { validateAttachments, describeAttachments, nativeAttachments, isInboxRead } from "./inbox.mjs";
+import { checkReply, logCompliance } from "./compliance.mjs";
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 
@@ -259,8 +260,12 @@ async function getSupervisor() {
       if (event.type === "user.message" && currentRequest?.kind === "user") {
         continuity.update(currentRequest, { messageId: event.id });
       }
-      if (event.type === "assistant.message" && !event.data.agentId)
-        emit({ type: "message", id: `${continuity.state.supervisorId}:${event.id}`, timestamp: event.timestamp, text: event.data.content, speak: currentRequest != null && currentRequest.kind !== "startup" });
+      if (event.type === "assistant.message" && !event.data.agentId) {
+        const id = `${continuity.state.supervisorId}:${event.id}`;
+        const compliance = checkReply(event.data.content);
+        logCompliance(data, id, compliance);
+        emit({ type: "message", id, timestamp: event.timestamp, text: event.data.content, speak: currentRequest != null && currentRequest.kind !== "startup", ...(compliance.length ? { compliance } : {}) });
+      }
       if (event.type === "session.error") emit({ type: "error", text: event.data.message });
     }
   };

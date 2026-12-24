@@ -23,6 +23,10 @@ internal static class ComposerSettings
     public static void SetAutoSendOnMicOff(string root, bool enabled) =>
         ConversationStore.Save(PathFor(root), new Dictionary<string, object> { ["autoSendOnMicOff"] = enabled });
 
+    // What stopping the microphone does decides the button wording: with auto-send off the text only lands in the request box.
+    public static string StopLabel(bool autoSend) => autoSend ? "Stop and submit" : "Stop and add to message";
+    public static string DictatingLabel(bool autoSend) => autoSend ? "DICTATING - stop to submit" : "DICTATING - stop to add text to the message";
+
     public static EnterAction ForEnter(bool alt, bool shift, bool ctrl) =>
         alt || shift ? EnterAction.Newline : EnterAction.Send;
 

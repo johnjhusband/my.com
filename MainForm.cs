@@ -267,7 +267,15 @@ internal sealed partial class MainForm : Form
         var autoSend = new ToolStripMenuItem("Send automatically when mic turns off") { Checked = ComposerSettings.AutoSendOnMicOff(root) };
         autoSend.Click += (_, _) =>
         {
-            try { ComposerSettings.SetAutoSendOnMicOff(root, !autoSend.Checked); autoSend.Checked = !autoSend.Checked; }
+            try
+            {
+                ComposerSettings.SetAutoSendOnMicOff(root, !autoSend.Checked); autoSend.Checked = !autoSend.Checked;
+                if (recorder.IsOpen)
+                {
+                    toggle.Text = ComposerSettings.StopLabel(autoSend.Checked);
+                    microphone.Text = ComposerSettings.DictatingLabel(autoSend.Checked);
+                }
+            }
             catch (Exception e) { Append("Settings", e.Message); }
         };
         settingsMenu.Items.Add(autoSend);
@@ -381,7 +389,7 @@ internal sealed partial class MainForm : Form
         AnnounceUpdatedVersion();
         if (history.Entries.Count == 0)
         {
-            Append("myDot", "Say Cortana (or myDot) followed by a request: always-on listening is ON by default and the banner above always shows LISTENING or PRIVATE (Ctrl+Alt+P toggles privacy). To dictate instead, click Start dictating, speak, then click Stop and submit.\n\nmyDot supervises separate GitHub Copilot workers. Closing minimizes to the taskbar; opening myDot again reveals this window. Conversation, drafts and unfinished work recover after restart. Settings > Exit pauses work.");
+            Append("myDot", "Say Cortana (or myDot) followed by a request: always-on listening is ON by default and the banner above always shows LISTENING or PRIVATE (Ctrl+Alt+P toggles privacy). To dictate instead, click Start dictating, speak, then click Stop and submit (with auto-send off it reads Stop and add to message).\n\nmyDot supervises separate GitHub Copilot workers. Closing minimizes to the taskbar; opening myDot again reveals this window. Conversation, drafts and unfinished work recover after restart. Settings > Exit pauses work.");
             Append("Compare speech models", "Choose a model and wait for ready, then click Start dictating, speak and click Stop and submit.\n\nWindows input level is set to 100% on each listen and checked every 150 ms while listening. Monitoring stops with capture; this is not a microphone-driver repair.");
         }
     }
@@ -415,57 +423,103 @@ internal sealed partial class MainForm : Form
     private int visibleItems = RenderPage;
     private const string ShowEarlierId = "\u0000show-earlier";
     private Font? renderBold, renderBig;
+    private List<ViewItem> renderedItems = new();
+    private readonly List<int> renderedStarts = new();
+    private int renderedFrom = -1, renderedVisible, renderedHidden;
+    private bool renderedHide;
     private void RenderHistory(bool jumpToLatest = false)
     {
         using var _ = Telemetry.Op("render-conversation");
-        var all = ConversationView.Build(history.Entries, hideDetails, expandedEntries, history.Composer.HeardIds.ToHashSet());
+        List<ViewItem> all;
+        using (Telemetry.Op("render:build")) all = ConversationView.Build(history.Entries, hideDetails, expandedEntries, history.Composer.HeardIds.ToHashSet());
         // Only the newest items are drawn; rendering every entry made each new message cost O(history).
-        var hidden = 0;
-        var items = all;
-        if (all.Count > visibleItems)
+        // The window start stays put between renders so an append only touches the changed tail.
+        var from = 0;
+        var canReuse = renderedFrom >= 0 && renderedVisible == visibleItems && renderedHide == hideDetails &&
+            renderedFrom <= all.Count && all.Count - renderedFrom <= visibleItems * 2 && !jumpToLatest;
+        if (canReuse) from = renderedFrom;
+        else if (all.Count > visibleItems)
         {
-            var from = all.Count - visibleItems;
+            from = all.Count - visibleItems;
             while (from < all.Count && all[from].Kind != ViewKind.TurnHeader) from++;
             if (from >= all.Count) from = all.Count - visibleItems;
-            hidden = from; items = all.GetRange(from, all.Count - from);
         }
+        var hidden = from;
+        var items = all.GetRange(from, all.Count - from);
         var latest = items.FirstOrDefault(i => i.Latest);
         var keepTop = conversation.TextLength > 0 ? conversation.GetCharIndexFromPosition(new Point(2, 2)) : 0;
         var newReply = latest is not null && latest.EntryId != lastLatestId;
+        // Longest unchanged prefix of what is already on screen.
+        var common = 0;
+        if (canReuse && renderedHidden == hidden && renderedItems.Count == renderedStarts.Count)
+        {
+            var max = Math.Min(items.Count, renderedItems.Count);
+            while (common < max && items[common].Equals(renderedItems[common])) common++;
+        }
+        var incremental = canReuse && renderedHidden == hidden && common > 0;
         SendMessage(conversation.Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW off
         renderBold = new Font(conversation.Font, FontStyle.Bold);
         renderBig = new Font(conversation.Font.FontFamily, conversation.Font.Size + 1.5f, FontStyle.Bold);
         try
         {
-            conversation.Clear();
-            toggleRanges.Clear();
-            latestStart = -1;
-            if (hidden > 0)
+            int firstNew;
+            using (Telemetry.Op(incremental ? "render:cut-tail" : "render:clear"))
             {
-                var start = conversation.TextLength;
-                conversation.SelectionColor = AppTheme.Muted; conversation.SelectionFont = renderBold;
-                conversation.AppendText($"[+] {hidden:N0} earlier items are not shown (click to show {Math.Min(RenderPage, hidden):N0} more)\n");
-                toggleRanges.Add((start, conversation.TextLength, ShowEarlierId));
+                if (incremental)
+                {
+                    var cut = renderedStarts[common];
+                    conversation.Select(cut, conversation.TextLength - cut);
+                    conversation.SelectedText = "";
+                    toggleRanges.RemoveAll(r => r.Start >= cut);
+                    if (latestStart >= cut) latestStart = -1;
+                    renderedItems.RemoveRange(common, renderedItems.Count - common);
+                    renderedStarts.RemoveRange(common, renderedStarts.Count - common);
+                    firstNew = common;
+                }
+                else
+                {
+                    conversation.Clear();
+                    toggleRanges.Clear();
+                    renderedItems.Clear(); renderedStarts.Clear();
+                    latestStart = -1;
+                    if (hidden > 0)
+                    {
+                        var start = conversation.TextLength;
+                        conversation.SelectionColor = AppTheme.Muted; conversation.SelectionFont = renderBold;
+                        conversation.AppendText($"[+] {hidden:N0} earlier items are not shown (click to show {Math.Min(RenderPage, hidden):N0} more)\n");
+                        toggleRanges.Add((start, conversation.TextLength, ShowEarlierId));
+                    }
+                    firstNew = 0;
+                }
             }
-            foreach (var item in items) RenderItem(item);
+            using (Telemetry.Op("render:items"))
+                for (var i = firstNew; i < items.Count; i++)
+                {
+                    renderedStarts.Add(conversation.TextLength);
+                    renderedItems.Add(items[i]);
+                    RenderItem(items[i]);
+                }
         }
         finally
         {
             renderBold.Dispose(); renderBig.Dispose(); renderBold = renderBig = null;
             SendMessage(conversation.Handle, 0x000B, (IntPtr)1, IntPtr.Zero);
-            conversation.Invalidate();
+            using (Telemetry.Op("render:invalidate")) conversation.Invalidate();
         }
+        renderedFrom = from; renderedVisible = visibleItems; renderedHide = hideDetails; renderedHidden = hidden;
         lastLatestId = latest?.EntryId;
-        if ((jumpToLatest || newReply || !positioned) && latestStart >= 0)
+        using (Telemetry.Op("render:scroll"))
         {
-            positioned = true;
-            ScrollConversationTo(latestStart);
+            if ((jumpToLatest || newReply || !positioned) && latestStart >= 0)
+            {
+                positioned = true;
+                ScrollConversationTo(latestStart);
+            }
+            else if (latestStart < 0 && !positioned) { positioned = true; ScrollConversationTo(conversation.TextLength); }
+            else ScrollConversationTo(Math.Min(keepTop, conversation.TextLength));
         }
-        else if (latestStart < 0 && !positioned) { positioned = true; ScrollConversationTo(conversation.TextLength); }
-        else ScrollConversationTo(Math.Min(keepTop, conversation.TextLength));
         latestAnswer.Enabled = latestStart >= 0;
-    }
-    private void ScrollConversationTo(int index)
+    }    private void ScrollConversationTo(int index)
     {
         // Scroll to the end first so the target lands at the top of the view when scrolling back up.
         conversation.SelectionLength = 0;
@@ -506,8 +560,9 @@ internal sealed partial class MainForm : Form
             foreach (var span in spans)
             {
                 var style = (span.Bold ? FontStyle.Bold : 0) | (span.Italic ? FontStyle.Italic : 0);
-                using var font = span.Code ? new Font("Consolas", conversation.Font.Size, style) : new Font(conversation.Font, style);
-                Write(span.Text, AppTheme.Ink, span.Code && !contrast ? Color.FromArgb(235, 235, 235) : tint, font);
+                using var font = span.Code ? new Font("Consolas", conversation.Font.Size, style) : style == 0 ? null : new Font(conversation.Font, style);
+                var spanFont = font ?? conversation.Font;
+                Write(span.Text, AppTheme.Ink, span.Code && !contrast ? Color.FromArgb(235, 235, 235) : tint, spanFont);
             }
             Write("\n", AppTheme.Ink, tint, conversation.Font);
         }
@@ -588,15 +643,15 @@ internal sealed partial class MainForm : Form
             recorder.Start();
             gainMonitor.Start();
             recordingLimit.Start();
-            microphone.Text = "DICTATING - stop to submit";
+            microphone.Text = ComposerSettings.DictatingLabel(ComposerSettings.AutoSendOnMicOff(root));
             microphone.BackColor = AppTheme.Attention;
             microphone.ForeColor = AppTheme.OnAttention;
             gainStatus.ForeColor = AppTheme.Muted;
             gainStatus.Text = $"{recorder.DeviceName} | Windows input level 100% - enforcement active";
             UpdateListeningUi();
-            toggle.Text = "Stop and submit";
+            toggle.Text = ComposerSettings.StopLabel(ComposerSettings.AutoSendOnMicOff(root));
             discard.Enabled = true;
-            tray.ShowBalloonTip(2000, "myDot is listening", $"Press {shortcut} again to stop and submit.", ToolTipIcon.Info);
+            tray.ShowBalloonTip(2000, "myDot is listening", $"Press {shortcut} again to {(ComposerSettings.AutoSendOnMicOff(root) ? "stop and submit" : "stop and add the text to the message")}.", ToolTipIcon.Info);
         }
         catch (Exception e)
         {
