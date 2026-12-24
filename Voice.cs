@@ -126,10 +126,18 @@ internal static class VoiceText
             { table = true; Flush(); continue; }
             line = Regex.Replace(line, @"^\s*#{1,6}\s+", "");
             var isItem = Bullet.IsMatch(line);
+            var number = Regex.Match(line, @"^\s*(\d{1,3})[.)]\s+");
             if (isItem) line = Bullet.Replace(line, "");
             line = SpeakableInline(line).Trim();
             if (line.Length == 0) continue;
-            if (isItem) { Flush(); paragraphs.Add(Sentence(line)); continue; }
+            if (isItem)
+            {
+                Flush();
+                var spoken = Sentence(line);
+                if (number.Success) spoken = Ordinal(int.Parse(number.Groups[1].Value)) + ", " + char.ToLowerInvariant(spoken[0]) + spoken[1..];
+                paragraphs.Add(spoken);
+                continue;
+            }
             current.Add(line);
         }
         Flush();
@@ -140,6 +148,9 @@ internal static class VoiceText
             result = (result + "\n" + (code && table ? "The code and the table are on screen." : code ? "The code is on screen." : "The table is on screen.")).Trim();
         return result;
     }
+
+    private static readonly string[] Ordinals = { "", "First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth" };
+    private static string Ordinal(int n) => n >= 1 && n < Ordinals.Length ? Ordinals[n] : $"Item {n}";
 
     // Splits cleaned text at sentence boundaries: a short first chunk so audio starts quickly, larger ones after.
     public static List<string> Chunks(string text, int first = FirstChunkChars, int later = LaterChunkChars)

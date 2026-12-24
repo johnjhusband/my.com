@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using NAudio.CoreAudioApi;
@@ -48,8 +49,11 @@ internal sealed partial class MainForm
             Dictating = () => recorder.IsOpen || transitioning || transcribing || exiting,
             OnWake = text => OnUi(() => { _ = SendWakeRequestAsync(text); })
         });
-        listening.StateChanged += () => { OnUi(UpdateListeningUi); StartParakeetIfWanted(); };
+        listening.StateChanged += () => OnUi(() => { UpdateListeningUi(); StartParakeetIfWanted(); });
         StartParakeetIfWanted();
+        parakeetIdle.Interval = 30_000;
+        parakeetIdle.Tick += (_, _) => UnloadParakeetIfIdle();
+        parakeetIdle.Start();
         privacyHotkey.Pressed += () => OnUi(TogglePrivacyUi);
         flash.Tick += (_, _) =>
         {
@@ -60,13 +64,36 @@ internal sealed partial class MainForm
         };
     }
 
-    // Downloads (first use only) and loads Parakeet in the background when the engine is Automatic. Never before the recording notice is acknowledged.
+    private DateTimeOffset? parakeetUnwantedSince;
+    private readonly System.Windows.Forms.Timer parakeetIdle = new();
+
+    // Downloads (first use only) and loads Parakeet in the background when the engine is Automatic and listening is active.
+    // Never before the recording notice is acknowledged, and not while Private/Off (Whisper covers any wake request meanwhile).
     private void StartParakeetIfWanted()
     {
         var s = listening.Settings;
         if (ListeningEngineTranscriber.Normalize(s.Engine) != ListeningEngineTranscriber.Auto || !s.Enabled || s.ConsentAcknowledgedUtc == null) return;
         if (Environment.GetEnvironmentVariable("MYDOT_NO_PARAKEET") == "1") return;
-        _ = sherpa.EnsureLoadedAsync();
+        if (!ParakeetResidency.Wanted(listening.Info.State)) { parakeetUnwantedSince ??= DateTimeOffset.UtcNow; return; }
+        parakeetUnwantedSince = null;
+        if (sherpa.State is SherpaTranscriber.LoadState.Ready or SherpaTranscriber.LoadState.Loading or SherpaTranscriber.LoadState.Downloading) return;
+        var before = Process.GetCurrentProcess().PrivateMemorySize64;
+        var clock = Stopwatch.StartNew();
+        sherpa.EnsureLoadedAsync().ContinueWith(_ =>
+        {
+            var grew = (Process.GetCurrentProcess().PrivateMemorySize64 - before) / 1048576.0;
+            telemetry?.Event("model-load", ("model", "parakeet"), ("ok", sherpa.Ready), ("seconds", Math.Round(clock.Elapsed.TotalSeconds, 1)), ("privateDeltaMB", Math.Round(grew, 1)));
+        }, TaskScheduler.Default);
+    }
+
+    private void UnloadParakeetIfIdle()
+    {
+        if (!sherpa.Ready || !ParakeetResidency.ShouldUnload(listening.Info.State, parakeetUnwantedSince, DateTimeOffset.UtcNow)) return;
+        var before = Process.GetCurrentProcess().PrivateMemorySize64;
+        sherpa.Dispose();
+        GC.Collect();
+        var freed = (before - Process.GetCurrentProcess().PrivateMemorySize64) / 1048576.0;
+        telemetry?.Event("model-unload", ("model", "parakeet"), ("privateDeltaMB", Math.Round(-freed, 1)), ("state", listening.Info.State.ToString()));
     }
 
     private Control BuildListenBanner()

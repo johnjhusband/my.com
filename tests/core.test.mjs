@@ -22,6 +22,10 @@ test("supervisor prompt names Cortana and keeps myDot", () => {
   assert.match(p, /never end a reply with an offer or a request for him to act/);
   assert.match(p, /no apology, no praise, never say "you are right"/);
   assert.match(p, /myDot/);
+  assert.match(p, /ONE QUESTION AT A TIME/);
+  assert.match(p, /exactly ONE short question per reply/);
+  assert.match(p, /COMPLETE WHEN READ ALOUD/);
+  assert.match(p, /Never put substance only in a list or table/);
 });
 
 test("supervisor can see only coordinator custom tools, not execution or MCP tools", () => {

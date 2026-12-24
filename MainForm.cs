@@ -84,7 +84,12 @@ internal sealed partial class MainForm : Form
             ["renderedItemLimit"] = visibleItems
         };
         if (runtime.ProcessId is int pid)
+        {
             try { using var node = Process.GetProcessById(pid); gauges["runtimeWorkingSetMB"] = Math.Round(node.WorkingSet64 / 1048576.0, 1); } catch { }
+            try { gauges["copilotRuntimeMB"] = ProcessTree.DescendantMemoryMb(pid, "copilot-runtime"); } catch { }
+        }
+        gauges["parakeetState"] = sherpa?.State.ToString();
+        gauges["whisperLoaded"] = speech.Ready;
         return gauges;
     }
     private string? waitingUpdate;
@@ -152,9 +157,9 @@ internal sealed partial class MainForm : Form
             catch (Exception e) { Append("Voice", e.Message); }
         };
         stopSpeaking.Click += (_, _) => voice.Stop();
+        // Typing must never interrupt speech; only speaking, the stop control, Esc or the stop hotkey do.
         request.KeyDown += async (_, e) =>
         {
-            if (e.KeyCode is not (Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin)) voice.Stop();
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true; e.Handled = true;
@@ -781,7 +786,6 @@ internal sealed partial class MainForm : Form
     {
         var text = request.Text.Trim();
         if (text.Length == 0 && staged.Count == 0) return;
-        voice.Stop();
         if (text.Length == 0) text = "(see pasted attachments)";
         if (!ready) { Append("myDot", "Copilot is not ready. The request remains in the input box."); return; }
         try
@@ -802,9 +806,13 @@ internal sealed partial class MainForm : Form
         if (speech.ActiveProfile?.Id == profile.Id) return;
         preparingSpeech = true;
         UpdateSpeechControls();
+        var privateBefore = Process.GetCurrentProcess().PrivateMemorySize64;
+        var loadClock = Stopwatch.StartNew();
         try
         {
             await Task.Run(() => speech.InitializeAsync(text => OnUi(() => speechStatus.Text = text), lifetime.Token, profile));
+            telemetry?.Event("model-load", ("model", "whisper:" + profile.Id), ("ok", true), ("seconds", Math.Round(loadClock.Elapsed.TotalSeconds, 1)),
+                ("privateDeltaMB", Math.Round((Process.GetCurrentProcess().PrivateMemorySize64 - privateBefore) / 1048576.0, 1)));
             SpeechProfiles.Save(root, profile);
             Append("Speech", $"{profile.Label} ready. Audio is transcribed on this laptop.");
         }

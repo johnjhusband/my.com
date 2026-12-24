@@ -85,6 +85,8 @@ internal static class SelfTests
                 CheckConversationView(tests);
                 CheckIncrementalView(tests);
                 CheckSpeechPipeline(tests);
+                CheckSpokenLists(tests);
+                CheckMemoryResidency(tests);
                 CheckGreeting(tests);
                 CheckUpdateValidation(testRoot, tests);
                 CheckUpdateSafety(tests);
@@ -377,6 +379,35 @@ internal static class SelfTests
         catch (OperationCanceledException) { }
         if (log.Count != 2) throw new Exception("Cancelled pipeline leaked chunks: " + string.Join(",", log));
         tests.Add("Speech pipeline synthesizes the next chunk during playback (fakes, no audio) and cleans up on cancel.");
+    }
+
+    private static void CheckMemoryResidency(List<string> tests)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (ParakeetResidency.Wanted(ListenState.Private) || ParakeetResidency.Wanted(ListenState.Off) || !ParakeetResidency.Wanted(ListenState.Listening) || !ParakeetResidency.Wanted(ListenState.Dictating))
+            throw new Exception("Parakeet residency states wrong.");
+        if (ParakeetResidency.ShouldUnload(ListenState.Private, now - TimeSpan.FromMinutes(1), now) || !ParakeetResidency.ShouldUnload(ListenState.Private, now - TimeSpan.FromMinutes(4), now)
+            || ParakeetResidency.ShouldUnload(ListenState.Listening, now - TimeSpan.FromMinutes(10), now) || ParakeetResidency.ShouldUnload(ListenState.Off, null, now))
+            throw new Exception("Parakeet unload grace period wrong.");
+        var tree = ProcessTree.Descendants(1, new[] { (1, 0), (2, 1), (3, 2), (4, 9), (5, 3) });
+        if (!tree.OrderBy(x => x).SequenceEqual(new[] { 2, 3, 5 })) throw new Exception("Process tree walk wrong: " + string.Join(",", tree));
+        tests.Add("Parakeet is wanted only while Listening/Dictating and unloads after 3 minutes of Private/Off; process-tree walk finds descendants.");
+    }
+
+    private static void CheckSpokenLists(List<string> tests)
+    {
+        var reply = "I have five questions:\n1. What is the budget?\n2. Who approves it?\n3. When is it due?\n4. Where does it run?\n5. Why now?\n\nAnd a table:\n| a | b |\n|---|---|\n| 1 | 2 |";
+        var cleaned = VoiceText.Clean(reply);
+        var heard = new List<string>();
+        SpeechPipeline.RunAsync(VoiceText.Chunks(cleaned), (text, ct) => Task.FromResult(text),
+            (item, ct) => { heard.Add(item); return Task.CompletedTask; }, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        var all = string.Join(" ", heard);
+        var positions = new[] { "First, what is the budget?", "Second, who approves it?", "Third, when is it due?", "Fourth, where does it run?", "Fifth, why now?", "The table is on screen." }
+            .Select(p => all.IndexOf(p, StringComparison.Ordinal)).ToArray();
+        if (positions.Any(p => p < 0) || positions.Zip(positions.Skip(1), (a, b) => a < b).Any(ok => !ok)) throw new Exception("Numbered items were not all spoken in order: " + all);
+        var bullets = VoiceText.Clean("Plan:\n- Alpha thing\n* Beta thing\n+ Gamma thing");
+        if (!bullets.Contains("Alpha thing.") || !bullets.Contains("Beta thing.") || !bullets.Contains("Gamma thing.")) throw new Exception("Bullets were dropped: " + bullets);
+        tests.Add("Numbered and bulleted list items are all spoken in order with ordinals; only tables/code are skipped (fake audio).");
     }
     private static void CheckClipboardImages(List<string> tests)
     {

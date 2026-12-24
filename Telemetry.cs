@@ -96,6 +96,9 @@ internal sealed class Telemetry : IDisposable
     // Slow calls measured elsewhere (bridge writes, host/app round trips).
     public void SlowCall(string tag, double ms) { if (ms >= slowMs) Enqueue("slow-call", ("tag", tag), ("ms", Math.Round(ms))); }
 
+    // Model load/unload and similar lifecycle events: numbers and names only.
+    public void Event(string kind, params (string Key, object? Value)[] fields) => Enqueue(kind, fields);
+
     private void Enqueue(string kind, params (string Key, object? Value)[] fields)
     {
         var e = new Dictionary<string, object?> { ["t"] = DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture), ["kind"] = kind };
@@ -223,8 +226,10 @@ internal sealed class Telemetry : IDisposable
             sample["systemAvailableMB"] = Mb((long)memory.AvailPhys); sample["systemTotalMB"] = Mb((long)memory.TotalPhys);
             sample["pageFileUsedMB"] = Mb((long)(memory.TotalPageFile - memory.AvailPageFile)); sample["pageFileTotalMB"] = Mb((long)memory.TotalPageFile);
         }
+        // Foundry Whisper runs inside this process now; the external-service figure stays only for an out-of-process Foundry.
         if (sampleCounter++ % 6 == 0) foundryMb = ForeignModelMemory();
         sample["foundryServiceMB"] = foundryMb;
+        sample["foundryInProcess"] = foundryMb <= 0;
         var latency = Interlocked.Exchange(ref maxLatencyTicks, 0);
         sample["uiHeartbeatLatencyMaxMs"] = Math.Round(latency * 1000.0 / Stopwatch.Frequency, 1);
         sample["uiHangsTotal"] = HangCount;

@@ -86,14 +86,14 @@ internal sealed class SherpaTranscriber : IListenTranscriber, IDisposable
 
     public string Decode(float[] samples, CancellationToken token)
     {
-        SherpaOnnx.OfflineRecognizer engine;
-        lock (gate) engine = recognizer ?? throw new InvalidOperationException("Parakeet is not loaded.");
         if (samples.Length == 0 || !samples.Any(s => Math.Abs(s) > 0.0001f)) return "";
         var clock = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             lock (gate)
             {
+                // Taken inside the lock so an idle unload cannot dispose the recognizer mid-decode.
+                var engine = recognizer ?? throw new InvalidOperationException("Parakeet is not loaded.");
                 token.ThrowIfCancellationRequested();
                 using var stream = engine.CreateStream();
                 stream.AcceptWaveform(16000, samples);
@@ -128,6 +128,19 @@ internal sealed class SherpaTranscriber : IListenTranscriber, IDisposable
     {
         lock (gate) { recognizer?.Dispose(); recognizer = null; if (state == LoadState.Ready) state = LoadState.NotStarted; }
     }
+}
+
+// When Parakeet should be resident. Listening (and dictation inside it) needs it; Private, Paused, Meeting, No mic, Off and
+// needs-consent do not, and it is released after a grace period so a short privacy toggle does not cause a reload.
+internal static class ParakeetResidency
+{
+    public static readonly TimeSpan IdleUnload = TimeSpan.FromMinutes(3);
+
+    public static bool Wanted(ListenState state) => state is ListenState.Listening or ListenState.Dictating;
+
+    // unwantedSince is when the state stopped needing Parakeet (null while wanted).
+    public static bool ShouldUnload(ListenState state, DateTimeOffset? unwantedSince, DateTimeOffset now) =>
+        !Wanted(state) && unwantedSince != null && now - unwantedSince.Value >= IdleUnload;
 }
 
 // Chooses the live engine per segment. "auto" (default) = Parakeet once loaded, Whisper otherwise or after any failure; "whisper" = Whisper only.
