@@ -89,6 +89,9 @@ internal sealed partial class MainForm : Form
             try { gauges["copilotRuntimeMB"] = ProcessTree.DescendantMemoryMb(pid, "copilot-runtime"); } catch { }
         }
         gauges["parakeetState"] = sherpa?.State.ToString();
+        var states = taskData.Values.Select(t => t.GetProperty("state").GetString()).ToList();
+        gauges["warmWorkers"] = states.Count(s => s == "idle-warm");
+        gauges["liveWorkers"] = states.Count(s => s is "idle-warm" or "starting" or "running" or "awaiting-approval");
         gauges["whisperLoaded"] = speech.Ready;
         return gauges;
     }
@@ -863,6 +866,15 @@ internal sealed partial class MainForm : Form
                 break;
             case "status": runtimeStatus.Text = message.GetProperty("text").GetString(); break;
             case "slow-call": telemetry?.SlowCall($"host-app-call:{message.GetProperty("kind").GetString()}:{message.GetProperty("action").GetString()}", message.GetProperty("ms").GetDouble()); break;
+            case "worker-lifecycle":
+            {
+                object? runtimeMb = null;
+                try { if (runtime.ProcessId is int rpid) runtimeMb = ProcessTree.DescendantMemoryMb(rpid, "copilot-runtime"); } catch { }
+                telemetry?.Event("worker-" + message.GetProperty("event").GetString(), ("task", message.GetProperty("id").GetString()), ("reason", message.GetProperty("reason").GetString()),
+                    ("warm", message.GetProperty("warm").GetInt32()), ("live", message.GetProperty("live").GetInt32()), ("running", message.GetProperty("running").GetInt32()),
+                    ("copilotRuntimeMB", runtimeMb));
+                break;
+            }
             case "auth":
                 copilotAuth = CopilotAuthSettings.Parse(message);
                 if (copilotAuth is { Ok: false } bad) Append("Copilot sign-in", bad.Message);

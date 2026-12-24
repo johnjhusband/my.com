@@ -26,8 +26,14 @@ test("supervisor prompt names Cortana and keeps myDot", () => {
   assert.match(p, /exactly ONE short question per reply/);
   assert.match(p, /COMPLETE WHEN READ ALOUD/);
   assert.match(p, /REUSE BEFORE SPAWNING/);
-  assert.match(p, /send the follow-up work to it with message_worker instead of starting a new worker/);
-  assert.match(p, /genuinely separate topic, an independent task that must run in parallel/);
+  assert.match(p, /send the follow-up with message_worker instead of starting a new worker/);
+  assert.match(p, /genuinely separate topic or an independent task that must run in parallel/);
+  assert.match(p, /reuse by topic/);
+  assert.match(p, /wake it with resume_worker\(id, text\)/);
+  assert.match(p, /STANDING RULE - WARM TOPIC WORKERS/);
+  assert.match(p, /call keep_alive\(id\)/);
+  assert.match(p, /call close_topic\(id\) to park it at once/);
+  assert.match(p, /idle-warm/);
   assert.match(p, /Never put substance only in a list or table/);
 });
 

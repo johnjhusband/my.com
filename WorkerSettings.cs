@@ -22,8 +22,9 @@ internal static class WorkerSettings
         try
         {
             using var json = JsonDocument.Parse(File.ReadAllText(PathFor(root)));
-            if (json.RootElement.TryGetProperty("stallSeconds", out var stall) && stall.TryGetInt32(out var seconds))
-                settings["stallSeconds"] = seconds;
+            foreach (var key in new[] { "stallSeconds", "warmIdleMinutes", "maxWarm", "maxLive" })
+                if (json.RootElement.TryGetProperty(key, out var number) && number.TryGetInt32(out var value))
+                    settings[key] = value;
         }
         catch { /* no existing settings to preserve */ }
         ConversationStore.Save(PathFor(root), settings);

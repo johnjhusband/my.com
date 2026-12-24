@@ -35,9 +35,9 @@ createInterface({ input: child.stdout }).on("line", line => {
   try {
     const event = JSON.parse(line);
     if (event.type === "isolation") {
-      assert.deepEqual(event.tools.toSorted(), ["cancel_worker", "dispatch_worker",       "list_directory", "list_harnesses", "list_voices", "message_worker", "read_file", "set_voice", "set_worker_title", "speak_sample", "task_status", "update_mydot"]);
+      assert.deepEqual(event.tools.toSorted(), ["cancel_worker", "close_topic", "dispatch_worker", "keep_alive", "list_directory", "list_harnesses", "list_voices", "listening_delete", "listening_pause", "listening_read", "listening_resume", "listening_status", "message_worker", "read_file", "resume_worker", "set_voice", "set_worker_title", "speak_sample", "task_status", "update_mydot"]);
       isolated = true;
-            console.log("Verified live supervisor allowlist: seventeen coordination tools only.");
+            console.log("Verified live supervisor allowlist: twenty coordination tools only.");
     }
     if (event.type === "ready") {
       child.stdin.write(JSON.stringify({

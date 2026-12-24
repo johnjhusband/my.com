@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync, statSync, realpathSync, openSync, readSync, closeSync, existsSync } from "node:fs";
 import { resolve, join, relative, isAbsolute, sep } from "node:path";
 import { atomicJson } from "./continuity.mjs";
+import { lifecycleSettings } from "./lifecycle.mjs";
 
 export const READ_CHUNK = 16 * 1024;
 export const READ_CHUNK_MAX = 20 * 1024;
@@ -129,10 +130,10 @@ export function loadWorkerSettings(data) {
   try {
     if (existsSync(path)) {
       const saved = JSON.parse(readFileSync(path, "utf8"));
-      return { allowAll: saved.allowAll !== false, stallSeconds: stallSeconds(saved.stallSeconds) };
+      return { allowAll: saved.allowAll !== false, stallSeconds: stallSeconds(saved.stallSeconds), ...lifecycleSettings(saved) };
     }
   } catch { /* fall back to the default */ }
-  return { allowAll: true, stallSeconds: stallSeconds() };
+  return { allowAll: true, stallSeconds: stallSeconds(), ...lifecycleSettings() };
 }
 
 export function stallSeconds(value) {
@@ -144,6 +145,7 @@ export function saveWorkerSettings(data, settings) {
   const current = loadWorkerSettings(data);
   atomicJson(join(data, "worker-settings.json"), {
     allowAll: (settings.allowAll ?? current.allowAll) !== false,
-    stallSeconds: stallSeconds(settings.stallSeconds ?? current.stallSeconds)
+    stallSeconds: stallSeconds(settings.stallSeconds ?? current.stallSeconds),
+    ...lifecycleSettings({ ...current, ...settings })
   });
 }

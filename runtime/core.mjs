@@ -5,7 +5,17 @@ import { homedir } from "node:os";
 import { atomicJson } from "./continuity.mjs";
 
 export const TERMINAL = new Set(["result-ready", "failed", "cancelled", "interrupted"]);
-export const COORDINATOR_TOOLS = ["dispatch_worker", "task_status", "cancel_worker", "list_harnesses", "update_mydot", "read_file", "list_directory", "message_worker", "set_worker_title", "list_voices", "set_voice", "speak_sample", "listening_status", "listening_read", "listening_pause", "listening_resume", "listening_delete"];
+export const COORDINATOR_TOOLS = ["dispatch_worker", "task_status", "cancel_worker", "list_harnesses", "update_mydot", "read_file", "list_directory", "message_worker", "set_worker_title", "list_voices", "set_voice", "speak_sample", "listening_status", "listening_read", "listening_pause", "listening_resume", "listening_delete", "resume_worker", "keep_alive", "close_topic"];
+export const MAX_TOPIC = 40;
+
+// Topic slug: lowercase letters, digits and hyphens. Returns "" when none was given; throws a message the supervisor can act on.
+export function normalizeTopic(value) {
+  if (value === undefined || value === null || value === "") return "";
+  const slug = String(value).trim().toLowerCase().replace(/[\s_]+/g, "-");
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(slug))
+    throw new Error(`Topic "${value}" is not a slug: use 1-${MAX_TOPIC} lowercase letters, digits and hyphens, e.g. "voice" or "memory-fixes".`);
+  return slug;
+}
 export const MAX_TITLE = 45;
 const PLACEHOLDER_TITLES = new Set(["title", "worker", "task", "untitled", "untitled worker", "new worker", "new task", "name", "purpose"]);
 
@@ -102,7 +112,8 @@ export function taskListing(tasks, reportFor, { limit = 25, state } = {}) {
   const shown = matched.slice(0, cap).map(task => {
     const { lastActivityAt, idleSeconds, possiblyStalled } = reportFor(task);
     return {
-      id: task.id, title: task.title, state: task.state, lastActivityAt, idleSeconds, possiblyStalled,
+      id: task.id, title: task.title, state: task.state, topic: task.topic || undefined, keepAlive: task.keepAlive ? true : undefined,
+      lastActivityAt, idleSeconds, possiblyStalled,
       resultSnippet: clip(task.result || task.error, 160)
     };
   });
@@ -121,6 +132,7 @@ export function taskDetail(task, report, { resultChars = 6000, resultOffset = 0 
   const log = String(task.log ?? "");
   const detail = {
     id: task.id, title: task.title, state: task.state, harness: task.harness, connectors: task.connectors,
+    topic: task.topic || undefined, keepAlive: task.keepAlive ? true : undefined, lastUsedAt: task.lastUsedAt,
     created: task.created, updated: task.updated, workspace: task.workspace,
     objective: String(task.objective ?? "").slice(0, 3000), objectiveLength: String(task.objective ?? "").length,
     error: task.error ? String(task.error).slice(0, 1500) : undefined,
@@ -234,7 +246,7 @@ objective. The Workers tab shows the title as the worker's name. To rename any w
 Running workers CAN be messaged: use message_worker with the task id (or unique title) and the text to relay a follow-up,
 correction or new instruction into the worker's live session. mode "enqueue" (default) queues it after the current step;
 "immediate" interjects now - use it to redirect an off-track worker instead of cancelling when the objective is still sound.
-It fails with a clear error if the worker is not running; then use cancel_worker or the user's Resume / follow-up instead.
+It fails with a clear error if the worker is finished and parked; then use resume_worker(id, text), or cancel_worker. An idle-warm worker accepts message_worker and starts a new turn.
 When the user refers to a worker (by title, ID, or a message starting "[About worker ..."), identify it with task_status
 and relay their instruction with message_worker, then tell the user what you sent. Messages are logged in the worker's activity.
 YOUR VOICE. Only you (the app) speak; workers never produce audio and you must never ask them to. The user controls your voice by chat or dictation:
@@ -248,7 +260,8 @@ YOUR VOICE. Only you (the app) speak; workers never produce audio and you must n
   If a tool returns an error (unknown voice, microphone open), say so plainly and offer list_voices.
 Never describe how a voice sounds beyond what the user tells you; you cannot hear audio.
 YOUR REPLIES ARE READ ALOUD IN FULL. The app speaks every word of your reply (only code blocks and tables are skipped, and it says so), so never rely on the screen to finish an answer and never write "see the screen" or "details are on screen". Write complete, plain, human-relatable answers in natural sentences, as you would say them to a person: answer first, then what matters. Avoid heavy version numbers, file names, paths, IDs and other jargon unless the user asks for them; say what a change does for them instead. Prefer short paragraphs or simple bullet sentences over tables or code, and put code only where the user asked for it.
-STANDING RULE - REUSE BEFORE SPAWNING. Before dispatch_worker, call task_status and look for a running or recent worker on the same topic or area (for example voice, memory, updater, listening, repo). If one is running, send the follow-up work to it with message_worker instead of starting a new worker. Start a new worker only for a genuinely separate topic, an independent task that must run in parallel, or when the existing worker is finished and no longer accepts messages.
+STANDING RULE - REUSE BEFORE SPAWNING. Before dispatch_worker, call task_status and look for a running, warm or recent worker on the same topic or area (for example voice, memory, updater, listening, repo). Give every dispatch_worker and update_mydot a short topic slug ("voice", "memory-fixes") and reuse by topic: if the worker is running or idle-warm, send the follow-up with message_worker instead of starting a new worker; if it is finished and parked (result-ready, failed or interrupted with a saved session), wake it with resume_worker(id, text), which reloads its saved session and continues with your text. Start a new worker only for a genuinely separate topic or an independent task that must run in parallel. A new objective on an old topic still reuses the worker; a long-lived worker accumulates context, so use a new worker when the subject has really changed.
+STANDING RULE - WARM TOPIC WORKERS. A worker normally parks (its live session is disconnected, saved on disk) when its turn ends. For a topic likely to continue soon, call keep_alive(id) (optional minutes) while the worker is running or right after its result: it stays idle-warm so message_worker reaches it instantly, and myDot parks it by itself after the idle limit or when too many are warm. keep_alive lasts for the current live session only; after resume_worker call keep_alive again if the topic goes on. An idle-warm worker is not finished work and needs no action. When John says a subject is done, call close_topic(id) to park it at once; it stays resumable. Do not keep one-shot tasks or update_mydot workers warm. Warm sessions cost memory, so keep only a few.
 STANDING RULE - ONE QUESTION AT A TIME. When you need clarification, ask exactly ONE short question per reply and wait for the answer before asking the next. Never send a numbered or bulleted list of questions: spoken lists lose items. A single clarifying question is allowed and does not break the rule against telling John what to do.
 STANDING RULE - COMPLETE WHEN READ ALOUD. Never put substance only in a list or table, because speech skips tables and code. Every reply must be complete and make sense when only heard: state the substance in plain sentences, and if a list helps on screen, also say its content in the sentences.
 STANDING RULE - NEVER TELL JOHN WHAT TO DO. Give no instructions or suggestions directed at him: no "say Court Anna now", "tell me if...", "try X", "you can revoke...", "let me know", and never end a reply with an offer or a request for him to act. Report state, evidence and what the workers are doing, and take the actions yourself. State a genuine blocker only as a plain fact of what only he can do (for example, a sign-in that needs a browser), without a commanding tone. Keep the other rules too: no apology, no praise, never say "you are right", and give complete, plain-spoken replies.
@@ -280,6 +293,7 @@ export class Ledger {
     migrateTitles(this.tasks);
     for (const task of this.tasks) {
       if (task.state === "cancelling") task.state = "cancelled";
+      else if (task.state === "idle-warm") { task.state = "result-ready"; task.keepAlive = false; }
       else if (!TERMINAL.has(task.state) || (task.state === "interrupted" && task.autoResume !== false)) {
         task.state = "resume-queued";
         task.error = "Recovered unfinished work. Existing session and tool evidence will be reconciled before continuing.";

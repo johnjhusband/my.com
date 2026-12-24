@@ -4,7 +4,8 @@ import { resolve, join } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
 import { loadPinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus } from "./auth.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { Ledger, Decisions, HARNESSES, TERMINAL, validateTitle, coordinatorConfig, allowAllDecision, enqueue, startupContractPath, startupPrompt, ContractProgress, taskListing, taskDetail } from "./core.mjs";
+import { Ledger, Decisions, HARNESSES, TERMINAL, COORDINATOR_TOOLS, validateTitle, normalizeTopic, coordinatorConfig, allowAllDecision, enqueue, startupContractPath, startupPrompt, ContractProgress, taskListing, taskDetail } from "./core.mjs";
+import { lifecycleSettings, RUNNING_LIMIT, WARM_STATE, runningCount, poolStats, planWarm, planRoom, expiredWarm, TurnTracker, createKindRegistry } from "./lifecycle.mjs";
 import { workerProfile, isProjectSourceRead } from "./profile.mjs";
 import { Continuity, sessionEvents, finishedTurn } from "./continuity.mjs";
 import { stageRelease } from "./release.mjs";
@@ -38,6 +39,11 @@ const toolKind = name => {
 const ledger = new Ledger(data);
 const continuity = new Continuity(data, root);
 const active = new Map();
+// Sessions being disconnected after a park, so a resume of the same task waits for the old session to close.
+const parking = new Map();
+const lifecycleLimits = () => lifecycleSettings(loadWorkerSettings(data));
+// Counts and ids only, never text: lets the app log park/resume events and size the warm-session caps.
+const lifecycleEvent = (event, task, reason = "") => emit({ type: "worker-lifecycle", event, id: task.id, reason, ...poolStats(active) });
 const decisions = new Decisions(emit);
 let supervisor;
 let queue = Promise.resolve();
@@ -138,7 +144,7 @@ function pastedAttachments(request) {
 function dispatch(objective, harness, connectors, development = false, invocation = {}) {
   if (closing) throw new Error("Shutting down.");
   invocation = { ...invocation, title: validateTitle(invocation.title, objective) };
-  if (active.size >= 4) throw new Error("Four workers are already active. Wait for a completion update.");
+  const topic = normalizeTopic(invocation.topic);
   if (development && ledger.tasks.some(t => t.development && !TERMINAL.has(t.state)))
     throw new Error("A software-update worker is already queued or active. Inspect task_status.");
   workerProfile(connectors);
@@ -146,8 +152,9 @@ function dispatch(objective, harness, connectors, development = false, invocatio
     throw new Error("This recovered turn already has durable workers. Inspect task_status; the host resumes unfinished sessions. Do not redispatch their work.");
   const dispatchKey = `${currentRequest?.id ?? "manual"}:${invocation.toolCallId ??
     createHash("sha256").update(objective.trim()).digest("hex")}`;
+  if (!ledger.tasks.some(t => t.dispatchKey === dispatchKey)) makeRoom();
   const task = ledger.create(objective, harness, connectors, {
-    requestId: currentRequest?.id, dispatchKey, development, autoResume: true, title: invocation.title
+    requestId: currentRequest?.id, dispatchKey, development, autoResume: true, title: invocation.title, topic: topic || undefined
   });
   changed(task);
   if (!active.has(task.id) && ["queued", "resume-queued"].includes(task.state)) void runWorker(task, Boolean(task.sessionId));
@@ -166,12 +173,13 @@ async function getSupervisor() {
         objective: { type: "string" },
         title: { type: "string", description: "REQUIRED. Human-written name, at most 45 characters, saying why this worker exists. Not a placeholder, path or the objective's first words." },
         harness: { type: "string", enum: ["copilot-cli"] },
+        topic: { type: "string", description: "Optional short topic slug (lowercase letters, digits, hyphens), e.g. \"voice\". Reuse the worker for the same topic later with message_worker or resume_worker." },
         connectors: { type: "array", uniqueItems: true, items: { type: "string", enum: ["workiq", "OneAsk-CRM", "fabric-iq", "powerbi-remote", "microsoft-learn", "mrc-mcp"] } }
       }, ["objective", "title"],
-      ({ objective, title, harness, connectors = [] }, invocation) => dispatch(objective, harness, connectors, false, { ...invocation, title })),
+      ({ objective, title, harness, connectors = [], topic }, invocation) => dispatch(objective, harness, connectors, false, { ...invocation, title, topic })),
     tool("update_mydot", "Delegate a user-requested change to myDot's own source, then validate, stage and relaunch the app with continuity. Not for questions or proposals.",
-      { objective: { type: "string" }, title: { type: "string", description: "REQUIRED. Human-written name, at most 45 characters, saying why this worker exists." } }, ["objective", "title"],
-      ({ objective, title }, invocation) => dispatch(objective, "copilot-cli", [], true, { ...invocation, title })),
+      { objective: { type: "string" }, title: { type: "string", description: "REQUIRED. Human-written name, at most 45 characters, saying why this worker exists." }, topic: { type: "string", description: "Optional topic slug, e.g. \"updater\"." } }, ["objective", "title"],
+      ({ objective, title, topic }, invocation) => dispatch(objective, "copilot-cli", [], true, { ...invocation, title, topic })),
     tool("set_worker_title", "Rename any worker (running or finished). Same rules as dispatch titles: at most 45 characters, plain words, not a placeholder, path or the objective's first words.",
       { id: { type: "string", description: "Task ID or unique ID prefix." }, title: { type: "string" } }, ["id", "title"],
       ({ id, title }) => {
@@ -192,9 +200,18 @@ async function getSupervisor() {
         }
         return taskListing(ledger.tasks, task => activityReport(task, activityLog.recent(task, 1), Date.now(), stall), { limit, state });
       }),
-    tool("message_worker", "Send text into a RUNNING worker's live Copilot session (follow-up, correction, new instruction). mode \"enqueue\" (default) queues it after the current step; \"immediate\" interjects now. Fails with a clear error if the worker is not running. Logged in the worker's activity.",
+    tool("message_worker", "Send text into a RUNNING or idle-warm worker's live Copilot session (follow-up, correction, new instruction). mode \"enqueue\" (default) queues it after the current step; \"immediate\" interjects now (a warm worker simply starts a new turn). If the worker is finished and parked, returns an error pointing to resume_worker. Logged in the worker's activity.",
       { id: { type: "string", description: "Task ID, unique ID prefix or unique title." }, message: { type: "string" }, mode: { type: "string", enum: ["enqueue", "immediate"] } }, ["id", "message"],
       async ({ id, message, mode }) => messageWorker(id, message, mode)),
+    tool("resume_worker", "Wake a finished, parked worker (state result-ready, failed, interrupted or cancelled with a saved session): reload its saved session and continue with `text` as the follow-up. Same checks as the Resume button: not already active, fewer than four running workers, a saved session. Returns immediately; the result arrives as a [worker update].",
+      { id: { type: "string", description: "Task ID, unique ID prefix or unique title." }, text: { type: "string", description: "The follow-up instruction (1-30,000 characters)." } }, ["id", "text"],
+      async ({ id, text }) => resumeWorkerTool(id, text)),
+    tool("keep_alive", "Keep a topic worker warm: its live session stays connected (state idle-warm) after its turn instead of being parked, so message_worker reaches it instantly. myDot parks it after the idle limit (default 20 minutes, or `minutes`) or when more sessions are warm than the cap. Applies to the current live session only. Not for update_mydot workers.",
+      { id: { type: "string", description: "Task ID, unique ID prefix or unique title." }, minutes: { type: "integer", description: "Optional idle limit, 1-240 minutes." } }, ["id"],
+      ({ id, minutes }) => keepAlive(id, minutes)),
+    tool("close_topic", "End a topic: park the worker now (disconnect its live session, clear keep-alive). It stays resumable on disk with resume_worker. A running worker is parked when its current turn ends.",
+      { id: { type: "string", description: "Task ID, unique ID prefix or unique title." } }, ["id"],
+      async ({ id }) => closeTopic(id)),
     tool("cancel_worker", "Cancel one existing worker.", { id: { type: "string" } }, ["id"],
       async ({ id }) => { await cancel(id); return { id, state: ledger.get(id).state }; }),
     tool("read_file", "Read-only: return one chunk of a UTF-8 text file under the user profile, myDot inbox or worker workspaces (default 16KB, max 20KB). Result has offset, length, bytes (file size), eof and nextOffset: when eof is false call again with offset=nextOffset until eof is true. Secret locations are blocked.",
@@ -289,30 +306,196 @@ async function getSupervisor() {
   return supervisor;
 }
 
+const MESSAGE_FAIL = "not-sent";
+// Worker kinds: today only Copilot SDK sessions exist (harness "copilot-cli"). The supervisor tools reach a worker
+// through its kind's start/deliver/park, so another kind can be registered here later without touching the tools.
+const workerKinds = {
+  "copilot-cli": {
+    start: (task, resume, followup) => runWorker(task, resume, followup),
+    deliver: (task, control, message, mode) => deliverToSession(task, control, message, mode),
+    park: (task, control, reason) => parkSession(task, control, reason)
+  }
+};
+const kindFor = createKindRegistry(workerKinds, "copilot-cli");
+
 async function messageWorker(reference, message, mode = "enqueue") {
-  const fail = text => ({ ok: false, error: { code: "not-sent", message: text } });
+  const fail = text => ({ ok: false, error: { code: MESSAGE_FAIL, message: text } });
   let task;
   try { task = ledger.resolve(reference); } catch (error) { return fail(errorText(error)); }
   if (typeof message !== "string" || !message.trim() || message.length > 30000) return fail("Provide a message of 1-30,000 characters.");
   if (mode !== "enqueue" && mode !== "immediate") mode = "enqueue";
   const control = active.get(task.id);
-  if (!control?.session || control.cancelled || control.suspending || !["starting", "running", "awaiting-approval"].includes(task.state))
-    return fail(`Worker "${task.title}" (${task.id}) is not running (state: ${task.state}). Only running workers can be messaged; use cancel_worker, or the user's Resume / follow-up for a finished worker.`);
+  const live = control?.session && !control.cancelled && !control.suspending;
+  if (!live || !(control.warm || ["starting", "running", "awaiting-approval"].includes(task.state)))
+    return fail(`Worker "${task.title}" (${task.id}) is finished and parked (state: ${task.state}). Use resume_worker with this id and the follow-up text to wake it, or dispatch a new worker for a separate topic.`);
+  return kindFor(task).deliver(task, control, message.trim(), mode);
+}
+
+async function deliverToSession(task, control, message, mode) {
+  const fail = text => ({ ok: false, error: { code: MESSAGE_FAIL, message: text } });
+  const wasWarm = control.warm;
+  if (wasWarm) {
+    // Claim the warm session synchronously so a park or second message cannot race this delivery.
+    control.warm = false;
+    control.lastUsedAt = Date.now();
+    changed(ledger.update(task.id, { state: "running", generation: (task.generation ?? 0) + 1, intentId: randomUUID(), lastUsedAt: new Date().toISOString() }));
+    control.tracker.begin();
+    armTurnTimer(task, control);
+  }
   try {
-    await control.session.send({ prompt: message.trim(), mode });
-    note(task, "message", `supervisor message (${mode}): ${message.trim()}`);
-    return { ok: true, id: task.id, title: task.title, mode, delivered: true };
+    await control.session.send({ prompt: message, mode });
+    note(task, "message", `supervisor message (${mode}${wasWarm ? ", warm worker" : ""}): ${message}`);
+    return { ok: true, id: task.id, title: task.title, mode, delivered: true, state: task.state };
   } catch (error) {
     note(task, "error", `message_worker failed: ${errorText(error)}`);
+    if (wasWarm) {
+      clearTimeout(control.turnTimer);
+      control.tracker.end();
+      control.warm = true;
+      control.lastUsedAt = Date.now();
+      changed(ledger.update(task.id, { state: WARM_STATE }));
+    }
     return fail(`Could not deliver the message: ${errorText(error)}`);
   }
 }
 
+// Frees live-session capacity for a new running worker by parking least-recently-used warm sessions.
+function makeRoom() {
+  if (runningCount(active) >= RUNNING_LIMIT) throw new Error("Four workers are already active. Wait for a completion update.");
+  const room = planRoom(active, lifecycleLimits());
+  for (const id of room.park) void parkWorker(id, "cap");
+  if (!room.ok) throw new Error("The live worker session limit is reached. Wait for a completion update.");
+}
+
+function armTurnTimer(task, control) {
+  clearTimeout(control.turnTimer);
+  control.turnTimer = setTimeout(() => completeTurn(task, control, { kind: "error", message: "Timeout after 86400000ms waiting for response completion" }), 86400000);
+  control.turnTimer.unref?.();
+}
+
+// Single handler for the end of every turn of a session (first turn, follow-ups, resumed turns).
+function completeTurn(task, control, outcome) {
+  clearTimeout(control.turnTimer);
+  control.tracker.end();
+  if (control.cancelled || control.suspending || closing) return;
+  if (outcome.kind === "done") {
+    const result = outcome.text || "Worker returned no final text. Inspect the log; success is not established.";
+    const plan = control.keepAlive && !task.development ? planWarm(active, task.id, lifecycleLimits()) : { park: [], ok: false };
+    for (const id of plan.park) void parkWorker(id, "cap");
+    control.warm = plan.ok;
+    if (control.warm) control.lastUsedAt = Date.now();
+    changed(ledger.update(task.id, {
+      state: control.warm ? WARM_STATE : "result-ready", result, followup: "", keepAlive: control.warm,
+      ...(control.warm ? { lastUsedAt: new Date().toISOString() } : {})
+    }));
+    note(task, "lifecycle", control.warm ? "worker finished its turn (idle-warm, session kept open)" : "worker finished its turn (result-ready)");
+    if (control.warm) lifecycleEvent("warm", task, "turn-complete");
+    notify(`[worker update]\n${JSON.stringify({ id: task.id, state: "result-ready", warm: control.warm || undefined, objective: task.objective, result, workspace: task.workspace })}`,
+      `worker:${task.id}:${task.generation ?? 0}`);
+    if (!control.warm) control.finish();
+  } else {
+    changed(ledger.update(task.id, { state: "failed", error: outcome.message, keepAlive: false }));
+    note(task, "lifecycle", `worker failed: ${outcome.message}`);
+    notify(`[worker update]\n${JSON.stringify({ id: task.id, state: "failed", error: task.error })}`, `worker-error:${task.id}:${task.generation ?? 0}`);
+    control.finish();
+  }
+}
+
+// Parks an idle-warm worker: disconnects its session and leaves it resumable on disk. Returns true when it was warm.
+async function parkSession(task, control, reason) {
+  if (!control.warm) return false;
+  control.warm = false;
+  control.keepAlive = false;
+  clearTimeout(control.turnTimer);
+  active.delete(task.id);
+  const closed = control.closed;
+  parking.set(task.id, closed);
+  changed(ledger.update(task.id, { state: "result-ready", keepAlive: false }));
+  note(task, "lifecycle", `worker parked (${reason}); resumable with resume_worker`);
+  lifecycleEvent("park", task, reason);
+  control.finish();
+  await closed;
+  if (parking.get(task.id) === closed) parking.delete(task.id);
+  return true;
+}
+
+async function parkWorker(id, reason) {
+  const control = active.get(id);
+  if (!control?.warm) return false;
+  return kindFor(ledger.get(id)).park(ledger.get(id), control, reason);
+}
+
+function keepAlive(reference, minutes) {
+  const fail = text => ({ ok: false, error: { code: "not-kept-alive", message: text } });
+  let task;
+  try { task = ledger.resolve(reference); } catch (error) { return fail(errorText(error)); }
+  const control = active.get(task.id);
+  if (task.development) return fail("Software-update workers are not kept warm: they finish and park.");
+  if (!control?.session || control.cancelled || control.suspending)
+    return fail(`Worker "${task.title}" (${task.id}) is parked (state: ${task.state}). Use resume_worker first, then keep_alive while it runs or right after its result.`);
+  const limit = Math.min(240, Math.max(1, Math.floor(Number(minutes)) || lifecycleLimits().warmIdleMinutes));
+  control.keepAlive = true;
+  if (control.warm) control.lastUsedAt = Date.now();
+  changed(ledger.update(task.id, { keepAlive: true, keepAliveMinutes: limit, ...(control.warm ? { lastUsedAt: new Date().toISOString() } : {}) }));
+  note(task, "lifecycle", `keep-alive on (idle limit ${limit} minutes)`);
+  return { ok: true, id: task.id, title: task.title, state: task.state, keepAlive: true, idleLimitMinutes: limit, ...poolStats(active) };
+}
+
+async function closeTopic(reference) {
+  const fail = text => ({ ok: false, error: { code: "not-closed", message: text } });
+  let task;
+  try { task = ledger.resolve(reference); } catch (error) { return fail(errorText(error)); }
+  const control = active.get(task.id);
+  if (control?.warm) {
+    await parkWorker(task.id, "closed");
+    return { ok: true, id: task.id, title: task.title, state: task.state, parked: true };
+  }
+  if (control?.session) {
+    control.keepAlive = false;
+    changed(ledger.update(task.id, { keepAlive: false }));
+    return { ok: true, id: task.id, title: task.title, state: task.state, parked: false, note: "The worker is mid-turn; it parks when the turn ends." };
+  }
+  changed(ledger.update(task.id, { keepAlive: false }));
+  return { ok: true, id: task.id, title: task.title, state: task.state, parked: true, note: "Already parked; still resumable with resume_worker." };
+}
+
+// Shared by the Resume button ("resume" command) and the resume_worker tool.
+async function resumeWorker(reference, text = "") {
+  if (closing) throw new Error("Shutting down.");
+  const task = ledger.resolve(reference);
+  await parking.get(task.id);
+  const control = active.get(task.id);
+  if (control?.warm) throw new Error("Task already active (idle-warm): use message_worker to send it work.");
+  if (control) throw new Error("Task already active.");
+  if (runningCount(active) >= RUNNING_LIMIT) throw new Error("Four workers are already active.");
+  if (!task.sessionId) throw new Error("No saved worker session. Submit a new request instead.");
+  makeRoom();
+  const followup = String(text || "");
+  ledger.update(task.id, { followup, intentId: randomUUID(), generation: (task.generation ?? 0) + 1, autoResume: true });
+  lifecycleEvent("resume", task, "requested");
+  void kindFor(task).start(task, true, followup);
+  return task;
+}
+
+async function resumeWorkerTool(reference, text) {
+  const fail = message => ({ ok: false, error: { code: "not-resumed", message } });
+  if (typeof text !== "string" || !text.trim() || text.length > 30000) return fail("Provide follow-up text of 1-30,000 characters.");
+  try {
+    const task = await resumeWorker(reference, text.trim());
+    return { ok: true, id: task.id, title: task.title, state: task.state, started: true };
+  } catch (error) { return fail(errorText(error)); }
+}
+
 async function runWorker(task, resume = false, followup = "") {
   followup ||= task.followup ?? "";
-  const control = { session: null, cancelled: false, suspending: false, toolCalls: new Map(), build: new AbortController() };
+  const control = {
+    session: null, cancelled: false, suspending: false, toolCalls: new Map(), build: new AbortController(),
+    warm: false, keepAlive: false, lastUsedAt: Date.now(), tracker: new TurnTracker(), turnTimer: null
+  };
+  control.done = new Promise(resolveDone => { control.finish = resolveDone; });
+  control.closed = new Promise(resolveClosed => { control.markClosed = resolveClosed; });
   active.set(task.id, control);
-  changed(ledger.update(task.id, { state: "starting", error: "" }));
+  changed(ledger.update(task.id, { state: "starting", error: "", keepAlive: false }));
   try {
     const config = {
       ...workerProfile(task.connectors ?? []),
@@ -375,6 +558,8 @@ Never produce audio: do not play sound, speak, run text-to-speech or voice sampl
       },
       onEvent: event => {
         if (control.cancelled || closing) return;
+        const outcome = control.tracker.observe(event);
+        if (outcome) completeTurn(task, control, outcome);
         if (event.type === "user.message")
           ledger.update(task.id, { admittedIntent: task.intentId ?? task.id });
         if (event.type === "assistant.message") {
@@ -436,7 +621,9 @@ Report exactly what changed and what was checked; do not claim installed before 
         return;
       }
     }
-    const response = await session.sendAndWait({
+    control.tracker.begin();
+    armTurnTimer(task, control);
+    await session.send({
       attachments: task.development && existsSync(projectHistory) ? [{ type: "file", path: projectHistory }] : [],
       prompt: resume
         ? `[myDot recovery]\nContinue the existing authorized task from saved context and workspace.
@@ -447,25 +634,24 @@ Original task: ${task.objective}
 Previously in-flight tools (outcomes require verification): ${JSON.stringify(task.pendingTools ?? {})}
 User follow-up: ${followup || "Automatically continue unfinished work; the user need not restate it."}`
         : task.objective
-    }, 86400000);
-    if (!control.cancelled && !control.suspending && !closing) {
-      const result = response?.data?.content || "Worker returned no final text. Inspect the log; success is not established.";
-      changed(ledger.update(task.id, { state: "result-ready", result, followup: "" }));
-      note(task, "lifecycle", "worker finished its turn (result-ready)");
-      notify(`[worker update]\n${JSON.stringify({ id: task.id, state: task.state, objective: task.objective, result, workspace: task.workspace })}`,
-        `worker:${task.id}:${task.generation ?? 0}`);
-    }
+    });
+    // Every turn (this one and any warm follow-ups) is completed by completeTurn from the session events;
+    // the worker stays here until it is parked, cancelled or has failed.
+    await control.done;
   } catch (error) {
     if (!control.cancelled && !control.suspending && !closing) {
-      changed(ledger.update(task.id, { state: "failed", error: errorText(error) }));
+      clearTimeout(control.turnTimer);
+      changed(ledger.update(task.id, { state: "failed", error: errorText(error), keepAlive: false }));
       note(task, "lifecycle", `worker failed: ${errorText(error)}`);
       notify(`[worker update]\n${JSON.stringify({ id: task.id, state: "failed", error: task.error })}`, `worker-error:${task.id}:${task.generation ?? 0}`);
     }
   } finally {
+    clearTimeout(control.turnTimer);
     decisions.cancelTask(task.id);
     if (control.session) await control.session.disconnect().catch(() => {});
-    if (control.cancelled) changed(ledger.update(task.id, { state: "cancelled" }));
-    active.delete(task.id);
+    if (control.cancelled) changed(ledger.update(task.id, { state: "cancelled", keepAlive: false }));
+    if (active.get(task.id) === control) active.delete(task.id);
+    control.markClosed();
     if (!closing) { recoverWorkers(); maybeInstall(); }
   }
 }
@@ -483,13 +669,16 @@ function startSupervisorContract() {
 
 function recoverWorkers() {
   for (const task of ledger.recoverable()) {
-    if (active.size >= 4) break;
+    if (runningCount(active) >= RUNNING_LIMIT) break;
+    const room = planRoom(active, lifecycleLimits());
+    for (const id of room.park) void parkWorker(id, "cap");
+    if (!room.ok) break;
     if (!active.has(task.id)) void runWorker(task, Boolean(task.sessionId));
   }
 }
 
 function maybeInstall() {
-  if (stagedRelease && !closing && active.size === 0 && !supervisorActive && continuity.pending().length === 0) {
+  if (stagedRelease && !closing && runningCount(active) === 0 && !supervisorActive && continuity.pending().length === 0) {
     emit({ type: "update-ready", manifest: stagedRelease.manifest });
     stagedRelease = null;
   }
@@ -517,6 +706,7 @@ async function cancel(id) {
   decisions.cancelTask(id);
   changed(ledger.update(id, { state: "cancelling" }));
   if (control.session) await control.session.abort();
+  control.finish();
 }
 
 async function shutdown() {
@@ -526,7 +716,8 @@ async function shutdown() {
   for (const [id, control] of active) {
     control.suspending = true;
     control.build.abort();
-    if (!control.cancelled) changed(ledger.update(id, { state: "interrupted", autoResume: true }));
+    if (control.warm) { control.warm = false; changed(ledger.update(id, { state: "result-ready", keepAlive: false })); }
+    else if (!control.cancelled) changed(ledger.update(id, { state: "interrupted", autoResume: true }));
   }
   await Promise.allSettled([...active.values()].map(control => control.session?.abort()));
   if (supervisorActive) await supervisor?.abort().catch(() => {});
@@ -556,15 +747,9 @@ input.on("line", line => {
         if (currentRequest) continuity.update(currentRequest, { state: "cancelled" });
         if (supervisor) await supervisor.abort();
         break;
-      case "resume": {
-        const task = ledger.get(command.id);
-        if (active.has(task.id)) throw new Error("Task already active.");
-        if (active.size >= 4) throw new Error("Four workers are already active.");
-        if (!task.sessionId) throw new Error("No saved worker session. Submit a new request instead.");
-        ledger.update(task.id, { followup: String(command.text || ""), intentId: randomUUID(), generation: (task.generation ?? 0) + 1, autoResume: true });
-        void runWorker(task, true, String(command.text || ""));
+      case "resume":
+        await resumeWorker(command.id, String(command.text || ""));
         break;
-      }
       case "snapshot": emit({ type: "snapshot", tasks: ledger.tasks, harnesses: HARNESSES }); break;
       case "clear-finished": emit({ type: "tasks-removed", ids: ledger.clearFinished() }); break;
       case "voice-response": {
@@ -602,8 +787,14 @@ try {
   for (const request of continuity.pending()) if (request.kind !== "startup") notify(request.text, request.id, request.kind);
   recoverWorkers();
   maybeInstall();
+  // myDot's own idle timer (not the SDK's server-wide one): parks warm workers that have been idle past their limit.
+  setInterval(() => {
+    if (closing) return;
+    const minutesFor = id => ledger.tasks.find(t => t.id === id)?.keepAliveMinutes;
+    for (const id of expiredWarm(active, Date.now(), lifecycleLimits(), minutesFor)) void parkWorker(id, "idle");
+  }, 30000).unref();
   writeFileSync(join(data, "runtime-status.json"), JSON.stringify({
-    pid: process.pid, ready: true, started: new Date().toISOString(), supervisorTools: supervisor ? 8 : 0,
+    pid: process.pid, ready: true, started: new Date().toISOString(), supervisorTools: supervisor ? COORDINATOR_TOOLS.length : 0,
     supervisorId: supervisor?.sessionId, continuity: true, sourcePrompt: projectHistory
   }));
 } catch (error) {
