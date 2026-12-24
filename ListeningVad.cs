@@ -22,7 +22,9 @@ internal sealed class EnergyVad
     private readonly Queue<short[]> preRoll = new();
     private readonly Queue<bool> recent = new();
     private List<short[]>? frames;
-    private int speechFrames, silence, run;
+    private int speechFrames, silence, run, relRun;
+    private double peakDb;
+    private const double RelativeDb = 20, PeakDecayDb = 0.02; // decay is per 20 ms frame (1 dB/s)
     private double floorDb = -65;
 
     public bool InSpeech => frames != null;
@@ -78,6 +80,7 @@ internal sealed class EnergyVad
             if (loud && recent.Count(x => x) >= OnsetNeeded)
             {
                 frames = new List<short[]>(preRoll);
+                peakDb = level; relRun = run;
                 speechFrames = recent.Count(x => x);
                 silence = 0;
                 recent.Clear();
@@ -87,7 +90,11 @@ internal sealed class EnergyVad
 
         frames.Add(frame);
         if (loud) speechFrames++;
-        if (run >= SustainRun) silence = 0; else silence++;
+        // End-of-speech signal: a frame only counts as speech while it is within RelativeDb of the segment's recent speech peak,
+        // so steady room noise (which is "loud" against a floor it never gets to adapt to) cannot hold a segment open.
+        peakDb = Math.Max(level, peakDb - PeakDecayDb);
+        relRun = level > Math.Max(ThresholdDb, peakDb - RelativeDb) ? relRun + 1 : 0;
+        if (relRun >= SustainRun) silence = 0; else silence++;
         if (silence >= HangoverFrames) Finish(done, trimTail: true);
         else if (frames.Count >= MaxFrames) Finish(done, trimTail: false);
     }

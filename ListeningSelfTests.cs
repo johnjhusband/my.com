@@ -502,6 +502,9 @@ internal static class ListeningSelfTests
         var close = Pcm(Noise(0.5, 0.003, 61).Concat(Voice(1.0, 0.25, 62)).Concat(Noise(0.8, 0.003, 63)).Concat(Voice(1.0, 0.25, 64)).Concat(Noise(1.5, 0.003, 65)));
         Expect(Segments(close).Count == 2, "Two utterances 0.8 s apart must be two segments.");
         var quiet = Segments(Pcm(Noise(5, 0.01, 16)));
+        // Speech ends into steady loud room noise: the segment must still finish promptly (end-of-utterance relative to the speech peak).
+        var noisyEnd = Segments(Pcm(Noise(1.5, 0.003, 71).Concat(Voice(1.5, 0.25, 72)).Concat(Noise(3, 0.02, 73))));
+        Expect(noisyEnd.Count == 1 && noisyEnd[0].Duration.TotalSeconds < 4.0, $"Speech into steady noise did not end promptly ({noisyEnd.Count} segments).");
         Expect(quiet.Count == 0, "Steady room noise became speech.");
         var blip = Segments(Pcm(Noise(0.3, 0.003, 17).Concat(Voice(0.25, 0.25, 18)).Concat(Noise(2, 0.003, 19))));
         Expect(blip.Count == 0, "A 250 ms cough/blip must be rejected.");
