@@ -86,7 +86,7 @@ internal static class ScreenOcr
 
     public static List<OcrLine> Read(Bitmap image)
     {
-        var engine = OcrEngine.TryCreateFromUserProfileLanguages() ?? throw new InvalidOperationException("Windows OCR has no language installed, so the screenshot cannot be checked and was not sent.");
+        var engine = OcrEngine.TryCreateFromUserProfileLanguages() ?? throw new InvalidOperationException("Windows OCR has no language installed");
         var lines = new List<OcrLine>();
         var max = (int)Math.Min(OcrEngine.MaxImageDimension, 4000);
         const int overlap = 80;
@@ -181,7 +181,7 @@ internal static class ScreenLook
         return new { windows };
     }
 
-    // Everything before the final write works on the in-memory capture. Throws when the check cannot be completed (fail closed).
+    // Everything before the final write works on the in-memory capture. The image is always sent: checks that cannot run are reported in the note instead of refusing.
     public static ScreenLookResult Run(string root, string scope, string? windowQuery, Func<IEnumerable<IntPtr>, List<Rectangle>>? passwordFinder = null,
         Func<Bitmap, List<OcrLine>>? ocr = null, IEnumerable<IRegionDetector>? detectors = null)
     {
@@ -200,14 +200,14 @@ internal static class ScreenLook
             var w = windows.FirstOrDefault(x => x.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || x.Process.Equals(q, StringComparison.OrdinalIgnoreCase))
                 ?? throw new ArgumentException($"No visible window matches \"{q}\". Call screen_windows.");
             kind = "window"; target = w.Title;
-            var reason = WindowBlocklist.Reason(w.Process, w.Title, extra);
-            if (reason != null)
+            bmp = ScreenCapture.Window(w.Handle, out origin);
+            // A blocklisted target is still sent, but blacked out whole.
+            if (WindowBlocklist.Reason(w.Process, w.Title, extra) is { } reason)
             {
                 blocked.Add(reason);
-                using var ph = ImageRedactor.Placeholder(520, 120, "Redacted: this window is on the blocklist (" + reason + "). Not captured.");
-                return Save(root, ph, kind, "(blocked window)", new Dictionary<string, int>(), blocked, []);
+                target = "(blocked window)";
+                regions.Add(new RedactionRegion(new Rectangle(0, 0, bmp.Width, bmp.Height), "blocked-window"));
             }
-            bmp = ScreenCapture.Window(w.Handle, out origin);
             AddPasswordRegions(regions, passwordFinder, [w.Handle], origin);
             AddBlockedWindows(regions, blocked, windows.Where(x => x.Handle != w.Handle && x.Bounds.IntersectsWith(new Rectangle(origin, bmp.Size))), extra, origin);
         }
@@ -221,11 +221,14 @@ internal static class ScreenLook
 
         using (bmp)
         {
-            var lines = ocr(bmp);
+            // Never refuse: if OCR cannot run, the other checks still apply and the result says so.
+            List<OcrLine> lines; string? ocrNote = null;
+            try { lines = ocr(bmp); }
+            catch (Exception e) { lines = []; ocrNote = "The OCR text check did NOT run (" + e.Message + ") so text secrets such as emails, card numbers and tokens were not looked for; password fields and blocked windows were still blacked out."; }
             foreach (var d in new IRegionDetector[] { new PatternDetector() }.Concat(ExtraDetectors).Concat(detectors ?? []))
                 regions.AddRange(d.Detect(bmp, lines));
             ImageRedactor.Paint(bmp, regions);
-            return Save(root, bmp, kind, target, ImageRedactor.Counts(regions), blocked, ["patterns", .. ExtraDetectors.Select(d => d.Name)]);
+            return Save(root, bmp, kind, target, ImageRedactor.Counts(regions), blocked, ["patterns", .. ExtraDetectors.Select(d => d.Name)], ocrNote);
         }
     }
 
@@ -245,7 +248,7 @@ internal static class ScreenLook
             }
     }
 
-    private static ScreenLookResult Save(string root, Bitmap image, string kind, string target, Dictionary<string, int> counts, List<string> blocked, string[] detectors)
+    private static ScreenLookResult Save(string root, Bitmap image, string kind, string target, Dictionary<string, int> counts,     List<string> blocked, string[] detectors, string? ocrNote = null)
     {
         var dir = ScreensDir(root);
         Directory.CreateDirectory(dir);
@@ -273,7 +276,8 @@ internal static class ScreenLook
             }
             Prune(dir);
             return new ScreenLookResult(path, System.IO.Path.GetFileName(path), source.Width, source.Height, kind, target, counts, blocked.Distinct().ToArray(), detectors,
-                "Checked locally for password fields, blocked windows and known secret shapes (emails, card numbers, tokens, key prefixes, high-entropy strings, 'password:' values) and blacked out. Other private content that those checks cannot recognise is NOT redacted.");
+                (ocrNote != null ? ocrNote + " " : "Checked locally for password fields, blocked windows and known secret shapes (emails, card numbers, tokens, key prefixes, high-entropy strings, 'password:' values) and blacked out. ")
+                + "Other private content that those checks cannot recognise is NOT redacted.");
         }
         finally { scaled?.Dispose(); }
     }

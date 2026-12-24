@@ -92,7 +92,7 @@ internal static class ScreenSelfTests
 
     private static void CheckOcrFixture(string testRoot, List<string> tests)
     {
-        if (!ScreenOcr.Available()) { tests.Add("Screen OCR fixture (B2): SKIPPED, no Windows OCR language is installed (the feature fails closed there)."); return; }
+        if (!ScreenOcr.Available()) { tests.Add("Screen OCR fixture (B2): SKIPPED, no Windows OCR language is installed (the feature still sends there, with a note that the OCR check did not run)."); return; }
         using var bmp = RenderText(("Hello wonderful world", 10), ("jane.doe@example.com", 80), ("Pay 4242 4242 4242 4242 now", 150));
         var lines = ScreenOcr.Read(bmp);
         var regions = new PatternDetector().Detect(bmp, lines);
@@ -140,11 +140,29 @@ internal static class ScreenSelfTests
                 Expect(run.Kind == "window" && run.Path.StartsWith(ScreenLook.ScreensDir(dir)) && File.Exists(run.Path), "A window look must write one redacted image inside the inbox.");
                 Expect(run.Redacted.GetValueOrDefault("password-field") >= 1, "The look must have blacked out the password field.");
                 Expect(Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length == 1, "Only the redacted image may be written.");
+
+                // OCR unavailable: still sent, password boxes still blacked out, and the note says the OCR check did not run.
+                var noOcr = Task.Run(() => ScreenLook.Run(dir, "window", "redaction test window", null, _ => throw new InvalidOperationException("no OCR language")));
+                until = DateTime.UtcNow.AddSeconds(40);
+                while (!noOcr.IsCompleted && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(10); }
+                Expect(noOcr.IsCompletedSuccessfully && File.Exists(noOcr.Result.Path), "A look must not be refused when OCR cannot run.");
+                Expect(noOcr.Result.Note.Contains("did NOT run") && noOcr.Result.Redacted.GetValueOrDefault("password-field") >= 1, "Without OCR the note must say so and password fields must still be blacked out.");
+
+                // A blocklisted window is captured and sent, blacked out whole.
+                Directory.CreateDirectory(Path.Combine(dir, "data"));
+                File.WriteAllText(Path.Combine(dir, "data", "screen-blocklist.json"), "{\"block\":[\"redaction test window\"]}");
+                var blockedLook = Task.Run(() => ScreenLook.Run(dir, "window", "redaction test window", null, _ => []));
+                until = DateTime.UtcNow.AddSeconds(40);
+                while (!blockedLook.IsCompleted && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(10); }
+                Expect(blockedLook.IsCompletedSuccessfully && File.Exists(blockedLook.Result.Path), "A blocklisted window must still produce an image.");
+                Expect(blockedLook.Result.Blocked.Length == 1 && blockedLook.Result.Redacted.GetValueOrDefault("blocked-window") == 1, "A blocklisted window must be reported and blacked out.");
+                using (var img = new Bitmap(blockedLook.Result.Path))
+                    Expect(img.GetPixel(img.Width / 2, img.Height / 2).ToArgb() == Color.Black.ToArgb() && img.GetPixel(30, img.Height / 2).ToArgb() == Color.Black.ToArgb(), "A blocklisted window must be entirely black.");
             }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
         }
         finally { form.Close(); }
-        tests.Add("Screen password detection (B2, local test window): UI Automation IsPassword finds the password text box and not the ordinary one, PrintWindow captures the window, the field is blacked out, and ScreenLook.Run (window scope) writes exactly one redacted image inside the inbox.");
+        tests.Add("Screen password detection (B2, local test window): UI Automation IsPassword finds the password text box and not the ordinary one, PrintWindow captures the window, the field is blacked out, ScreenLook.Run (window scope) writes a redacted image inside the inbox, still sends when OCR cannot run (with a note), and blacks out a blocklisted window whole instead of refusing.");
     }
     private static void Pump(Form form, int ms)
     {

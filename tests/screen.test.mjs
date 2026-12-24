@@ -51,13 +51,24 @@ test("screen_look can target a worker and rejects unknown tasks before capturing
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("screen_look still delivers and passes on the note when the OCR check did not run", async () => {
+  const { root, tools, sent } = setup((a, args, file) => result(file, { redacted: { "password-field": 1, "blocked-window": 1 }, blocked: ["app:keepass"], note: "The OCR text check did NOT run (no OCR language)." }));
+  try {
+    const out = await tools.screen_look({ scope: "screen" });
+    assert.equal(out.ok, true);
+    assert.match(out.note, /did NOT run/);
+    assert.deepEqual(out.blocked, ["app:keepass"]);
+    assert.equal(sent.length, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("screen_look sends nothing when the app fails or returns a file outside the inbox", async () => {
-  const failing = setup(() => { throw new Error("No OCR language is installed."); });
+  const failing = setup(() => { throw new Error("Windows would not draw that window."); });
   const outside = setup(() => result(join(tmpdir(), "elsewhere.png")));
   try {
     const f = await failing.tools.screen_look({ scope: "screen" });
     assert.equal(f.ok, false);
-    assert.match(f.error.message, /OCR/);
+    assert.match(f.error.message, /draw that window/);
     assert.equal(failing.sent.length, 0);
     const o = await outside.tools.screen_look({ scope: "screen" });
     assert.equal(o.ok, false);
