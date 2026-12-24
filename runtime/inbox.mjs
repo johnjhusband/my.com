@@ -90,7 +90,7 @@ export function nativeAttachments(list) {
 // Lets workers read inbox files without a prompt; only the data\inbox tree qualifies.
 export function isInboxRead(request, root) {
   const requestedPath = request.resolvedPath ?? request.path;
-  if (request.kind !== "read" || request.managedApprovalRequired || request.requestSandboxBypass ||
+  if (request.kind !== "read" || request.managed ||
       typeof requestedPath !== "string" || !isAbsolute(requestedPath)) return false;
   return insideInbox(root, requestedPath);
 }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PINNED_LOGIN, loadPinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus, authSettingsPath } from "../runtime/auth.mjs";
+import { DEFAULT_PINNED_LOGIN, loadPinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus, authSettingsPath } from "../engine/copilot/auth.mjs";
 
 // Synthetic gh: accounts and tokens are fake; the active account must not matter.
 const fakeGh = (accounts, active) => (args, env) => {
@@ -61,7 +61,7 @@ test("ambient token variables are stripped and status carries no token", () => {
 });
 
 test("host never writes the token anywhere", () => {
-  const source = readFileSync(new URL("../runtime/host.mjs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../engine/copilot/index.mjs", import.meta.url), "utf8");
   assert.match(source, /resolvePinnedToken/);
   assert.doesNotMatch(source, /auth", "token"/);
 });

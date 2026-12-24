@@ -3,16 +3,24 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { supervisorPrompt, Ledger, Decisions, coordinatorConfig, COORDINATOR_TOOLS, enqueue, startupPrompt, startupContractPath, normalizeTitle, validateTitle, ContractProgress, taskListing, taskDetail } from "../runtime/core.mjs";
+import { supervisorPrompt, Ledger, Decisions, coordinatorSpec, COORDINATOR_TOOLS, enqueue, startupPrompt, startupContractPath, normalizeTitle, validateTitle, ContractProgress, taskListing, taskDetail } from "../runtime/core.mjs";
 import { validateAttachments, describeAttachments, nativeAttachments, isInboxRead, INBOX_LIMITS, sniffImageMime } from "../runtime/inbox.mjs";
-import { selectMicrosoftServers, isProjectSourceRead } from "../runtime/profile.mjs";
+import { isProjectSourceRead } from "../runtime/profile.mjs";
+import { selectMicrosoftServers } from "../engine/copilot/connectors.mjs";
 import { Continuity, finishedTurn } from "../runtime/continuity.mjs";
+import { conversations as copilotConversations, sessionEvents as copilotSessionEvents } from "../engine/copilot/transcript.mjs";
 import { stageRelease } from "../runtime/release.mjs";
 import { readTextFile, listDirectory, loadWorkerSettings, saveWorkerSettings, READ_CHUNK, LIST_LIMIT } from "../runtime/files.mjs";
 import { ActivityLog, activityReport, describeArguments } from "../runtime/activity.mjs";
 
 const root = fileURLToPath(new URL("../data/tests/", import.meta.url));
 mkdirSync(root, { recursive: true });
+const transcripts = { conversations: copilotConversations, sessionEvents: copilotSessionEvents };
+// Prompt tests read the assembled system text; this adapts the neutral spec to the shape those assertions use.
+const coordinatorConfig = (tools, project, allowAll, appRoot) => {
+  const spec = coordinatorSpec(tools, project, allowAll, appRoot);
+  return { ...spec, systemMessage: { content: spec.system.text } };
+};
 
 test("supervisor prompt names Cortana and keeps myDot", () => {
   const p = supervisorPrompt("", root);
@@ -37,20 +45,18 @@ test("supervisor prompt names Cortana and keeps myDot", () => {
   assert.match(p, /Never put substance only in a list or table/);
 });
 
-test("supervisor can see only coordinator custom tools, not execution or MCP tools", () => {
+test("supervisor spec carries only the fixed coordinator tools and never approves execution", () => {
   const tools = COORDINATOR_TOOLS.map(name => ({ name }));
-  const config = coordinatorConfig(tools);
-  assert.deepEqual(config.availableTools, COORDINATOR_TOOLS.map(n => `custom:${n}`));
-  assert.deepEqual(config.includedBuiltinAgents, []);
-  assert.equal(config.enableConfigDiscovery, false);
-  assert.equal(config.enableSkills, false);
-        assert.equal(config.onPermissionRequest({}).kind, "reject");
-  assert.equal(coordinatorConfig(tools, "", () => true).onPermissionRequest({ kind: "shell" }).kind, "approve-once");
-  assert.equal(coordinatorConfig(tools, "", () => true).onPermissionRequest({ managedApprovalRequired: true }).kind, "reject");
-  assert.equal(coordinatorConfig(tools, "", () => true).onPermissionRequest({ requestSandboxBypass: true }).kind, "reject");
-  assert.equal(coordinatorConfig(tools, "", () => false).onPermissionRequest({}).kind, "reject");
-  assert.throws(() => coordinatorConfig([...tools, { name: "powershell" }]));
-  assert.throws(() => coordinatorConfig(tools.slice(1)));
+  const spec = coordinatorSpec(tools);
+  assert.equal(spec.builtins, "none");
+  assert.equal(spec.discoverConfig, false);
+  assert.equal(spec.system.mode, "replace");
+  assert.equal(spec.onPermission({}).allow, false);
+  assert.equal(coordinatorSpec(tools, "", () => true).onPermission({ kind: "shell" }).allow, true);
+  assert.equal(coordinatorSpec(tools, "", () => true).onPermission({ managed: true }).allow, false);
+  assert.equal(coordinatorSpec(tools, "", () => false).onPermission({}).allow, false);
+  assert.throws(() => coordinatorSpec([...tools, { name: "powershell" }]));
+  assert.throws(() => coordinatorSpec(tools.slice(1)));
 });
 
 test("restart queues unfinished sessions, preserves results/cancellations and deduplicates dispatch", () => {
@@ -121,7 +127,7 @@ test("legacy migration identifies only supervisor sessions and restores exact vi
       writeFileSync(join(path, "events.jsonl"), events.map((e, i) =>
         JSON.stringify(i === 0 ? { ...e, data: { context: { cwd } } } : e)).join("\n") + "\n{partial");
     }
-    const state = new Continuity(directory, directory);
+    const state = new Continuity(directory, directory, transcripts);
     assert.equal(state.state.supervisorId, "supervisor-id");
     assert.deepEqual(state.history(directory, directory).map(e => [e.who, e.text]), [
       ["You", "Remember the exact words."], ["myDot", "Original reply."]
@@ -131,12 +137,12 @@ test("legacy migration identifies only supervisor sessions and restores exact vi
 
 test("recovery recognizes a durably completed turn but not an unfinished later user request", () => {
   const completed = [
-    { type: "user.message", data: { content: "task" } },
-    { type: "assistant.message", data: { content: "Done with evidence." } },
-    { type: "session.idle", data: {} }
+    { type: "user", text: "task" },
+    { type: "assistant", text: "Done with evidence." },
+    { type: "idle" }
   ];
   assert.equal(finishedTurn(completed), "Done with evidence.");
-  assert.equal(finishedTurn([...completed, { type: "user.message", data: { content: "Follow-up" } }]), null);
+  assert.equal(finishedTurn([...completed, { type: "user", text: "Follow-up" }]), null);
 });
 
 test("workers can read known myDot source without approving writes, data, policy overrides or bypass requests", () => {
@@ -149,8 +155,8 @@ test("workers can read known myDot source without approving writes, data, policy
     assert.equal(isProjectSourceRead({ kind: "read", path: source }, directory), true);
     for (const request of [
       { kind: "write", path: source }, { kind: "read", path: privateData },
-      { kind: "read", path: source, managedApprovalRequired: true },
-      { kind: "read", path: source, requestSandboxBypass: true },
+      { kind: "read", path: source, managed: true },
+      { kind: "read", path: source, managed: true },
       { kind: "read", path: directory }, { kind: "read", path: "../SOURCE-PROMPT.md" }
     ]) assert.equal(isProjectSourceRead(request, directory), false);
   } finally { rmSync(directory, { recursive: true }); }
@@ -377,7 +383,7 @@ test("pasted attachments must be real inbox files within limits and are describe
   assert.equal(isInboxRead({ kind: "read", path: txt }, appRoot), true);
   assert.equal(isInboxRead({ kind: "read", path: outside }, appRoot), false);
   assert.equal(isInboxRead({ kind: "write", path: txt }, appRoot), false);
-  assert.equal(isInboxRead({ kind: "read", path: txt, requestSandboxBypass: true }, appRoot), false);
+  assert.equal(isInboxRead({ kind: "read", path: txt, managed: true }, appRoot), false);
 });
 
 test("read_file reads a large file in sequential chunks without splitting characters", () => {

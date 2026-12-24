@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, readdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, cpSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import { normalizeTopic, Ledger, COORDINATOR_TOOLS, taskListing } from "../runti
 import { loadWorkerSettings, saveWorkerSettings } from "../runtime/files.mjs";
 
 const runtimeDir = fileURLToPath(new URL("../runtime/", import.meta.url));
+const engineDir = fileURLToPath(new URL("../engine/", import.meta.url));
 const hostSource = readFileSync(join(runtimeDir, "host.mjs"), "utf8");
 
 const pool = entries => new Map(entries.map(([id, warm, used]) => [id, { warm, lastUsedAt: used }]));
@@ -67,25 +68,25 @@ test("idle timer expires warm workers only after their limit", () => {
 
 test("one tracker completes every turn of a long-lived fake session", () => {
   const tracker = new TurnTracker();
-  const ev = (type, data = {}, extra = {}) => ({ type, data, ...extra });
-  assert.equal(tracker.observe(ev("session.idle")), null, "idle before a turn is ignored");
+  const ev = (type, fields = {}) => ({ type, ...fields });
+  assert.equal(tracker.observe(ev("idle")), null, "idle before a turn is ignored");
   tracker.begin();
-  assert.equal(tracker.observe(ev("session.idle")), null, "stale idle before the request started is ignored");
-  tracker.observe(ev("user.message"));
-  tracker.observe(ev("assistant.message", { content: "sub-agent" }, { agentId: "x" }));
-  tracker.observe(ev("assistant.message", { content: "first" }));
-  assert.deepEqual(tracker.observe(ev("session.idle")), { kind: "done", text: "first" });
-  assert.equal(tracker.observe(ev("session.idle")), null, "closed turn ignores further idles");
+  assert.equal(tracker.observe(ev("idle")), null, "stale idle before the request started is ignored");
+  tracker.observe(ev("user"));
+  tracker.observe(ev("assistant", { text: "sub-agent", agentId: "x" }));
+  tracker.observe(ev("assistant", { text: "first" }));
+  assert.deepEqual(tracker.observe(ev("idle")), { kind: "done", text: "first" });
+  assert.equal(tracker.observe(ev("idle")), null, "closed turn ignores further idles");
   tracker.begin();
-  tracker.observe(ev("user.message"));
-  tracker.observe(ev("assistant.message", { content: "second" }));
-  assert.equal(tracker.observe(ev("session.idle", { mode: "autopilot" })), null);
-  assert.deepEqual(tracker.observe(ev("session.idle")), { kind: "done", text: "second" });
+  tracker.observe(ev("user"));
+  tracker.observe(ev("assistant", { text: "second" }));
+  assert.equal(tracker.observe(ev("idle", { mode: "autopilot" })), null);
+  assert.deepEqual(tracker.observe(ev("idle")), { kind: "done", text: "second" });
   tracker.begin();
-  tracker.observe(ev("user.message"));
-  assert.equal(tracker.observe(ev("session.idle", { aborted: true })).kind, "error");
+  tracker.observe(ev("user"));
+  assert.equal(tracker.observe(ev("idle", { aborted: true })).kind, "error");
   tracker.begin();
-  assert.deepEqual(tracker.observe(ev("session.error", { message: "boom" })), { kind: "error", message: "boom" });
+  assert.deepEqual(tracker.observe(ev("error", { message: "boom" })), { kind: "error", message: "boom" });
 });
 
 test("topics are slugs and ledgers drop warm state on restart", () => {
@@ -205,7 +206,8 @@ function startHost(settings, reuseBase) {
     mkdirSync(runtime, { recursive: true });
     mkdirSync(join(root, "data"), { recursive: true });
     for (const name of readdirSync(runtimeDir)) if (name.endsWith(".mjs")) copyFileSync(join(runtimeDir, name), join(runtime, name));
-    writeFileSync(join(runtime, "auth.mjs"), AUTH_STUB);
+    cpSync(engineDir, join(base, "engine"), { recursive: true });
+    writeFileSync(join(base, "engine", "copilot", "auth.mjs"), AUTH_STUB);
     const sdk = join(base, "node_modules", "@github", "copilot-sdk");
     mkdirSync(sdk, { recursive: true });
     writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@github/copilot-sdk", type: "module", main: "index.mjs", exports: "./index.mjs" }));

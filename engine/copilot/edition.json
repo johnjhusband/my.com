@@ -1,0 +1,18 @@
+{
+  "edition": "cortana",
+  "engine": "copilot",
+  "appName": "myDot",
+  "assistantName": "Cortana",
+  "exeName": "myDot",
+  "dataRoot": "data",
+  "updateRoot": "data\\updates",
+  "wake": { "names": ["Cortana", "Court Anna", "myDot"], "vocabularyPrompt": "Court Anna, what time is it? Hey Cortana. myDot." },
+  "defaultVoice": null,
+  "singleInstance": { "mutex": "Local\\myDot.Resident", "pipePrefix": "myDot.Show" },
+  "startupRegistryValue": "myDot",
+  "startMenuName": "myDot",
+  "connectors": true,
+  "maxWorkers": 4,
+  "startListeningPrivate": true,
+  "model": null
+}

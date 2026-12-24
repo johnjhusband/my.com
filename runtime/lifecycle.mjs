@@ -59,23 +59,24 @@ export class TurnTracker {
   constructor() { this.open = false; this.started = false; this.lastText = ""; }
   begin() { this.open = true; this.started = false; this.lastText = ""; }
   end() { this.open = false; }
+  // Consumes normalized events (engine\contract.mjs): user, assistant {text}, idle {aborted, mode}, error {message}.
   observe(event) {
     if (!this.open || event?.agentId) return null;
     switch (event.type) {
-      case "user.message": this.started = true; return null;
-      case "assistant.message":
+      case "user": this.started = true; return null;
+      case "assistant":
         this.started = true;
-        this.lastText = event.data?.content ?? this.lastText;
+        this.lastText = event.text ?? this.lastText;
         return null;
-      case "session.idle":
-        if (!this.started || event.data?.mode === "autopilot") return null;
+      case "idle":
+        if (!this.started || event.mode === "autopilot") return null;
         this.open = false;
-        return event.data?.aborted
+        return event.aborted
           ? { kind: "error", message: "The requested run was aborted before completion." }
           : { kind: "done", text: this.lastText };
-      case "session.error":
+      case "error":
         this.open = false;
-        return { kind: "error", message: event.data?.message ?? "Session error." };
+        return { kind: "error", message: event.message ?? "Session error." };
       default: return null;
     }
   }
