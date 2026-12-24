@@ -115,7 +115,7 @@ test("tool layer lists the three lifecycle tools and routes through the worker-k
     assert.ok(COORDINATOR_TOOLS.includes(name));
     assert.match(hostSource, new RegExp(`tool\\("${name}"`));
   }
-  assert.equal(COORDINATOR_TOOLS.length, 20);
+  assert.equal(COORDINATOR_TOOLS.length, 22);
   assert.match(hostSource, /const workerKinds = \{/);
   assert.match(hostSource, /kindFor\(task\)\.deliver\(/);
   assert.match(hostSource, /kindFor\(task\)\.start\(/);

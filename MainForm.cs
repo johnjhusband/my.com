@@ -954,7 +954,8 @@ internal sealed partial class MainForm : Form
             case "control-activity": HandleControlActivity(message); break;
             case "control-request": HandleControlRequest(message); break;
             case "listening-request": HandleListeningRequest(message); break;
-            case "isolation": Append("Supervisor", "Verified: seventeen coordination tools only (dispatch, status, cancel, harnesses, delegated updates, message_worker, set_worker_title, read-only read_file/list_directory, the app's own voice controls list_voices/set_voice/speak_sample, and listening_status/read/pause/resume/delete). No execution tools."); break;
+            case "screen-request": HandleScreenRequest(message); break;
+            case "isolation": Append("Supervisor", "Verified: seventeen coordination tools only (dispatch, status, cancel, harnesses, delegated updates, message_worker, set_worker_title, read-only read_file/list_directory, the app's own voice controls list_voices/set_voice/speak_sample, listening_status/read/pause/resume/delete, and screen_windows/screen_look, which deliver locally redacted screenshots). No execution tools."); break;
             case "supervisor-state":
                 var wasBusy = supervisorBusy;
                 supervisorBusy = message.GetProperty("busy").GetBoolean();

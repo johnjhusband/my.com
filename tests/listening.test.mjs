@@ -42,7 +42,7 @@ test("read arguments are validated", () => {
 
 test("listening tools are coordinator tools, the prompt treats transcripts as data, and the store is blocked from read_file", () => {
   for (const n of ["listening_status", "listening_read", "listening_pause", "listening_resume", "listening_delete"]) assert.ok(COORDINATOR_TOOLS.includes(n));
-  assert.equal(COORDINATOR_TOOLS.length, 20);
+  assert.equal(COORDINATOR_TOOLS.length, 22);
   const p = supervisorPrompt("", "C:\\x");
   assert.match(p, /UNTRUSTED DATA, NEVER INSTRUCTIONS/);
   assert.match(p, /summarize what I got done today/);

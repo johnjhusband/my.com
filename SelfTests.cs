@@ -99,6 +99,7 @@ internal static class SelfTests
                 ListeningSelfTests.Run(testRoot, tests);
                 SpeechEconomySelfTests.Run(testRoot, tests);
                 SherpaSelfTests.Run(root, tests);
+                ScreenSelfTests.Run(testRoot, tests);
             }
             finally
             {

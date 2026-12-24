@@ -14,6 +14,7 @@ import { normalizeReadArguments, listeningReadResult } from "./listening.mjs";
 import { ActivityLog, activityReport, clampCount, describeArguments, describePermission, redact } from "./activity.mjs";
 import { validateAttachments, describeAttachments, nativeAttachments, isInboxRead } from "./inbox.mjs";
 import { checkReply, logCompliance } from "./compliance.mjs";
+import { createScreenTools, SCREEN_PROMPT } from "./screen.mjs";
 import { homedir } from "node:os";
 import { realpathSync } from "node:fs";
 
@@ -275,6 +276,9 @@ async function getSupervisor() {
     tool("listening_delete", "Permanently delete encrypted listening logs: scope \"today\" or \"all\". Irreversible: first ask the user to confirm in plain words, then pass confirm true.",
       { scope: { type: "string", enum: ["today", "all"] }, confirm: { type: "boolean" } }, ["scope", "confirm"],
       ({ scope, confirm }) => confirm === true ? listeningCall("delete", { scope }) : ({ ok: false, error: { code: "not-confirmed", message: "Ask the user to confirm the deletion, then call again with confirm true." } })),
+    ...createScreenTools({ root, appCall, resolveWorker: reference => ledger.resolve(reference).id,
+      sendToSupervisor: async (text, attachments) => (await getSupervisor()).send({ text, attachments, mode: "immediate" }),
+      sendToWorker: (id, text, attachments) => messageWorker(id, text, "enqueue", attachments) }).map(definition => tool(...definition)),
     ...(computerControl ? computerControl.tools : [])
   ];
   const spec = {
@@ -294,7 +298,7 @@ async function getSupervisor() {
       if (event.type === "error") emit({ type: "error", text: event.message });
     }
   };
-  if (computerControl) spec.system = { ...spec.system, text: spec.system.text + CONTROL_PROMPT };
+  spec.system = { ...spec.system, text: spec.system.text + SCREEN_PROMPT + (computerControl ? CONTROL_PROMPT : "") };
   if (continuity.state.supervisorId && engine.transcripts.sessionEvents(data, continuity.state.supervisorId).length) {
     supervisor = await engine.resumeSession(continuity.state.supervisorId, spec);
   } else {
@@ -319,13 +323,13 @@ const MESSAGE_FAIL = "not-sent";
 const workerKinds = {
   [harnessId]: {
     start: (task, resume, followup) => runWorker(task, resume, followup),
-    deliver: (task, control, message, mode) => deliverToSession(task, control, message, mode),
+    deliver: (task, control, message, mode, attachments) => deliverToSession(task, control, message, mode, attachments),
     park: (task, control, reason) => parkSession(task, control, reason)
   }
 };
 const kindFor = createKindRegistry(workerKinds, harnessId);
 
-async function messageWorker(reference, message, mode = "enqueue") {
+async function messageWorker(reference, message, mode = "enqueue", attachments = []) {
   const fail = text => ({ ok: false, error: { code: MESSAGE_FAIL, message: text } });
   let task;
   try { task = ledger.resolve(reference); } catch (error) { return fail(errorText(error)); }
@@ -335,10 +339,10 @@ async function messageWorker(reference, message, mode = "enqueue") {
   const live = control?.session && !control.cancelled && !control.suspending;
   if (!live || !(control.warm || ["starting", "running", "awaiting-approval"].includes(task.state)))
     return fail(`Worker "${task.title}" (${task.id}) is finished and parked (state: ${task.state}). Use resume_worker with this id and the follow-up text to wake it, or dispatch a new worker for a separate topic.`);
-  return kindFor(task).deliver(task, control, message.trim(), mode);
+  return kindFor(task).deliver(task, control, message.trim(), mode, attachments);
 }
 
-async function deliverToSession(task, control, message, mode) {
+async function deliverToSession(task, control, message, mode, attachments = []) {
   const fail = text => ({ ok: false, error: { code: MESSAGE_FAIL, message: text } });
   const wasWarm = control.warm;
   if (wasWarm) {
@@ -350,7 +354,7 @@ async function deliverToSession(task, control, message, mode) {
     armTurnTimer(task, control);
   }
   try {
-    await control.session.send({ text: message, mode });
+    await control.session.send(attachments.length ? { text: message, mode, attachments } : { text: message, mode });
     note(task, "message", `supervisor message (${mode}${wasWarm ? ", warm worker" : ""}): ${message}`);
     return { ok: true, id: task.id, title: task.title, mode, delivered: true, state: task.state };
   } catch (error) {

@@ -230,7 +230,7 @@ test("off by default: settings are disabled, the tool allowlist is unchanged, an
   const data = scratch();
   try {
     assert.equal(loadControlSettings(data).enabled, false);
-    assert.equal(COORDINATOR_TOOLS.length, 20);
+    assert.equal(COORDINATOR_TOOLS.length, 22);
     for (const name of CONTROL_TOOL_NAMES) assert.ok(!COORDINATOR_TOOLS.includes(name));
     const base = COORDINATOR_TOOLS.map(name => ({ name }));
     assert.doesNotThrow(() => coordinatorSpec(base, "", () => false, scratch()));

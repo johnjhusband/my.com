@@ -6,7 +6,7 @@ import { atomicJson } from "./continuity.mjs";
 import { COPILOT_PROMPT_PARTS } from "../engine/copilot/prompts.mjs";
 
 export const TERMINAL = new Set(["result-ready", "failed", "cancelled", "interrupted"]);
-export const COORDINATOR_TOOLS = ["dispatch_worker", "task_status", "cancel_worker", "list_harnesses", "update_mydot", "read_file", "list_directory", "message_worker", "set_worker_title", "list_voices", "set_voice", "speak_sample", "listening_status", "listening_read", "listening_pause", "listening_resume", "listening_delete", "resume_worker", "keep_alive", "close_topic"];
+export const COORDINATOR_TOOLS = ["dispatch_worker", "task_status", "cancel_worker", "list_harnesses", "update_mydot", "read_file", "list_directory", "message_worker", "set_worker_title", "list_voices", "set_voice", "speak_sample", "listening_status", "listening_read", "listening_pause", "listening_resume", "listening_delete", "resume_worker", "keep_alive", "close_topic", "screen_windows", "screen_look"];
 export const MAX_TOPIC = 40;
 
 // Topic slug: lowercase letters, digits and hyphens. Returns "" when none was given; throws a message the supervisor can act on.
