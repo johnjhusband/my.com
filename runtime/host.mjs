@@ -205,14 +205,14 @@ async function getSupervisor() {
     tool("read_file", "Read-only: return one chunk of a UTF-8 text file under the user profile, myDot inbox or worker workspaces (default 16KB, max 20KB). Result has offset, length, bytes (file size), eof and nextOffset: when eof is false call again with offset=nextOffset until eof is true. Secret locations are blocked.",
       { path: { type: "string" }, offset: { type: "integer", description: "Byte offset to start at (default 0)." }, length: { type: "integer", description: "Max bytes (default 16384, max 20480)." } }, ["path"],
       ({ path, offset, length }) => {
-        const result = readTextFile(path, homedir(), root, offset, length);
+        const result = readTextFile(path, homedir(), root, offset, length, engine.extraReadPaths(root));
         if (result.ok && currentRequest?.kind === "startup") {
           try { if (realpathSync(contractPath).toLowerCase() === result.path.toLowerCase()) contract.note(result); } catch { /* unreadable */ }
         }
         return result;
       }),
     tool("list_directory", "Read-only: list up to 200 entries of a directory under the user profile, myDot inbox or worker workspaces. Secret locations are blocked.",
-      { path: { type: "string" } }, ["path"], ({ path }) => listDirectory(path, homedir(), root)),
+      { path: { type: "string" } }, ["path"], ({ path }) => listDirectory(path, homedir(), root, engine.extraReadPaths(root))),
     tool("list_harnesses", "Return honest harness capabilities and currently registered eligible Microsoft connectors.", {}, [],
       () => ({ harnesses, registeredMicrosoftConnectors: engine.registeredConnectors() })),
     tool("list_voices", "List the installed text-to-speech voices (id, name, gender, online, selected) and the current speed, volume, on/off and allowOnline state of the app's voice. Online (Microsoft Edge) voices send reply text to Microsoft and only work when the user has turned on Allow online voices in Settings; you cannot change that toggle.", {}, [],
@@ -639,7 +639,7 @@ User follow-up: ${followup || "Automatically continue unfinished work; the user 
 function startSupervisorContract() {
   contract.reset();
   for (const old of continuity.pending().filter(r => r.kind === "startup")) continuity.update(old, { state: "cancelled" });
-  const check = readTextFile(contractPath, homedir(), root);
+  const check = readTextFile(contractPath, homedir(), root, 0, undefined, engine.extraReadPaths(root));
   if (!check.ok) emit({ type: "error", text: `Startup contract unavailable: ${check.error.message} (${contractPath})` });
   const id = `startup:${randomUUID()}`;
   const request = continuity.accept(startupPrompt(contractPath, check.ok ? "" : check.error.message), id, "startup");

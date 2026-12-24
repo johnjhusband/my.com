@@ -37,11 +37,11 @@ export function blockedReason(target, home, root) {
   return null;
 }
 
-function resolveScoped(input, home, root) {
+function resolveScoped(input, home, root, extra = []) {
   if (typeof input !== "string" || !input.trim() || input.includes("\0")) return fail("invalid-path", "A nonempty path is required.");
   const requested = resolve(home, input);
   // The profile folder plus myDot's own inbox and worker workspaces (which may live outside the profile).
-  const bases = [home, join(root, "data", "inbox"), join(root, "data", "workspaces")];
+  const bases = [home, join(root, "data", "inbox"),   join(root, "data", "workspaces"), ...extra];
   const within = (base, p) => { const r = relative(resolve(base), p); return r === "" || (!r.startsWith("..") && !isAbsolute(r)); };
   if (!bases.some(base => within(base, requested))) return fail("out-of-scope", `Only paths under ${home}, the myDot inbox and worker workspaces may be read.`);
   let real;
@@ -59,8 +59,8 @@ function resolveScoped(input, home, root) {
 
 // Reads one chunk (default 16KB, max 20KB) so results stay below the host's tool-output cap.
 // Follow nextOffset until eof is true to read an entire file.
-export function readTextFile(input, home, root, offset = 0, length = READ_CHUNK) {
-  const scoped = resolveScoped(input, home, root);
+export function readTextFile(input, home, root, offset = 0, length = READ_CHUNK, extra = []) {
+  const scoped = resolveScoped(input, home, root, extra);
   if (!scoped.ok) return scoped;
   const start = Number.isFinite(Number(offset)) ? Math.max(0, Math.floor(Number(offset))) : 0;
   const want = Math.min(READ_CHUNK_MAX, Math.max(1, Number.isFinite(Number(length)) ? Math.floor(Number(length)) : READ_CHUNK));
@@ -102,8 +102,8 @@ function completeUtf8Length(buffer) {
   return back + 1 < need ? i : buffer.length;
 }
 
-export function listDirectory(input, home, root) {
-  const scoped = resolveScoped(input, home, root);
+export function listDirectory(input, home, root, extra = []) {
+  const scoped = resolveScoped(input, home, root, extra);
   if (!scoped.ok) return scoped;
   try {
     if (!statSync(scoped.path).isDirectory()) return fail("not-a-directory", "The path is not a directory.");

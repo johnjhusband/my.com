@@ -1,0 +1,10 @@
+{
+  "name": "mydot-engine-claude",
+  "private": true,
+  "type": "module",
+  "description": "Claude engine dependencies. Kept apart from the root package so the Copilot edition never installs them.",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.351",
+    "zod": "^4.0.0"
+  }
+}
