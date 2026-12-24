@@ -9,6 +9,9 @@
 6. **Tag after install** once the app reports the new version: `.\Git-Helper.ps1 tag v0.15.1 "installed"`.
 7. Merge to `main` (`git switch main; git merge --ff-only release/0.15.1`) and push with `git push origin main --tags`.
 
+## Editions and engines
+The shared harness runs more than one edition (Cortana on Copilot, Claude on the Claude Agent SDK), each from its own folder with its own `data\`. See `docs\ENGINES.md` and `docs\CLAUDE-ONBOARDING.md`. Engine-specific code stays under `engine\<name>\`; do not edit another edition's engine folder. Run the `Git-Helper.ps1` that sits in your own working folder or worktree, never another checkout's.
+
 ## Rules
 - Never commit `data\`, `app\`, `bin\`, `obj\`, keys, tokens, settings, logs or conversations (`.gitignore` covers them); check `git status` before committing.
 - The repository is public at https://github.com/johnjhusband/my.com (personal account). Never change visibility, and no licence file - all rights reserved; do not add one without John's decision. Never commit personal data or local paths. Never commit personal data or local paths.
