@@ -16,7 +16,51 @@ internal static class ListeningSelfTests
         CheckController(testRoot, tests);
         CheckRequestCollection(tests);
         CheckDictationChunker(testRoot, tests);
+        CheckWakeVote(tests);
     }
+
+    // Wake-word phase 2 (fake audio, fake detectors): the vote only arms; the next live segment is the request.
+    private static void CheckWakeVote(List<string> tests)
+    {
+        using (var rig = new Rig())
+        {
+            rig.Vote = _ => true;
+            rig.Tick();
+            rig.Controller.CompleteForTest(Seg(), "hello there friend");
+            Expect(rig.Wakes.Count == 0, "A vote alone must never submit a request.");
+            rig.Controller.CompleteForTest(Seg(), "what time is it");
+            Expect(rig.Wakes.Count == 1 && rig.Wakes[0].Contains("what time is it"), "A voted segment must arm the next segment as the request: " + string.Join("|", rig.Wakes));
+        }
+        using (var rig = new Rig())
+        {
+            rig.Vote = _ => false;
+            rig.Tick();
+            rig.Controller.CompleteForTest(Seg(), "hello there friend");
+            rig.Controller.CompleteForTest(Seg(), "what time is it");
+            Expect(rig.Wakes.Count == 0, "Without a vote, ordinary speech must not become a request.");
+        }
+        using (var rig = new Rig())
+        {
+            rig.Vote = _ => throw new InvalidOperationException("detector broke");
+            rig.Tick();
+            rig.Controller.CompleteForTest(Seg(), "hello there friend");
+            rig.Controller.CompleteForTest(Seg(), "what time is it");
+            Expect(rig.Wakes.Count == 0, "A failing detector must behave like no vote.");
+        }
+        var voter = new WakeVoter(new FakeKeyword(true), new FakeGate(false));
+        Expect(!voter.Vote(new short[16000]), "Both detectors must agree: the keyword without Silero speech is no vote.");
+        Expect(!new WakeVoter(new FakeKeyword(false), new FakeGate(true)).Vote(new short[16000]), "Speech without the keyword is no vote.");
+        Expect(new WakeVoter(new FakeKeyword(true), new FakeGate(true)).Vote(new short[16000]), "Keyword plus speech must vote yes.");
+        Expect(!new WakeVoter(new FakeKeyword(true), new FakeGate(true)).Vote(Array.Empty<short>()), "Empty audio is no vote.");
+        Expect(!new ListeningSettings().KeywordSpotter, "The keyword spotter must default OFF.");
+        var root = Path.Combine(Path.GetTempPath(), "mydot-kws-" + Guid.NewGuid().ToString("N"));
+        Expect(WakeVoterFactory.TryCreate(root, new ListeningSettings(), out var off) == null && off == "off", "Disabled setting must create nothing.");
+        Expect(WakeVoterFactory.TryCreate(root, new ListeningSettings { KeywordSpotter = true }, out var missing) == null && missing.StartsWith("unavailable"), "Missing models must degrade to unavailable, not throw.");
+        tests.Add("Wake-word phase 2 (fake detectors, no audio device): keyword+Silero vote arms the next segment but never submits a request alone; no vote, a failing detector, missing models and the default-OFF setting all leave the text matcher unchanged.");
+    }
+
+    private sealed class FakeKeyword(bool result) : IKeywordDetector { public bool Detect(float[] samples) => result; public void Dispose() { } }
+    private sealed class FakeGate(bool result) : ISpeechGate { public bool HasSpeech(float[] samples) => result; public void Dispose() { } }
 
     private static SpeechSegment Seg(double seconds = 2) => new(new short[(int)(seconds * 16000)], 50);
 
@@ -523,6 +567,7 @@ internal static class ListeningSelfTests
         public readonly FakeTranscriber Transcriber = new();
         public readonly List<string> Wakes = new();
         public bool Speaking, Dictating;
+        public Func<short[], bool>? Vote;
         public string DeviceId = "device-1";
         public ListeningController Controller = null!;
         public FakeEndpoint Last => Endpoints[^1];
@@ -546,7 +591,8 @@ internal static class ListeningSelfTests
                 Dictating = () => Dictating,
                 Now = () => Now,
                 StartWorker = false,
-                OnWake = Wakes.Add
+                OnWake = Wakes.Add,
+                WakeVote = s => Vote?.Invoke(s) ?? false
             });
         }
 

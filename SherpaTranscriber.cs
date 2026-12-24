@@ -151,6 +151,9 @@ internal sealed class ListeningEngineTranscriber(IListenTranscriber whisper, She
 
     public static string Normalize(string? value) => string.Equals(value, WhisperOnly, StringComparison.OrdinalIgnoreCase) ? WhisperOnly : Auto;
 
+    // Single-engine mode forces Parakeet regardless of the engine dropdown.
+    public static string Effective(ListeningSettings settings) => SingleEngine.Effective(settings) ? Auto : Normalize(settings.Engine);
+
     private bool UseSherpa => sherpa is { Ready: true } && Normalize(setting()) == Auto;
 
     public bool Ready => UseSherpa || whisper.Ready;

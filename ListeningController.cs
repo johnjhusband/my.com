@@ -37,6 +37,8 @@ internal sealed class ListeningOptions
     public Func<DateTimeOffset> Now { get; init; } = () => DateTimeOffset.Now;
     public bool StartWorker { get; init; } = true;
     public Action<string>? OnWake { get; init; }
+    // Optional keyword-spotter + Silero vote (null when the setting is off or models are missing).
+    public Func<short[], bool>? WakeVote { get; init; }
 }
 
 internal sealed record ListenStatusInfo(ListenState State, string Label, string Detail);
@@ -561,10 +563,13 @@ internal sealed class ListeningController : IDisposable
         }
         var wakeHits = WakeWord.MatchAll(text);
         var wakeMatched = wakeHits.Count > 0;
+        var voted = false;
+        if (!wakeMatched && o.WakeVote is { } vote)
+            try { voted = vote(item.Segment.Samples); } catch { voted = false; }
         var startedAt = item.EndedAt - item.Segment.Duration;
         var signal = o.Meeting.Current;
         var context = signal.Detected ? $"meeting:{signal.App}:{(signal.Recording == RecordingState.On ? "recording-on" : "recording-not-confirmed")}" : "no-meeting";
-                context += wakeMatched ? ";wake:matched" : ";wake:none";
+                context += wakeMatched ? ";wake:matched" : voted ? ";wake:vote" : ";wake:none";
         try { log.Append(startedAt, "mic", context, text); } catch (Exception error) { lastError = "log write: " + error.Message; }
         Interlocked.Increment(ref transcribed);
         lastSegmentAt = o.Now();
@@ -583,6 +588,7 @@ internal sealed class ListeningController : IDisposable
             {
                 var result = wake.ProcessSegment(text, o.Now());
                 foreach (var hit in result.Requests) requests.Add(hit.Request);
+                if (voted && requests.Count == 0 && !result.Armed) wake.ArmFromVote(o.Now());
                 if (requests.Count > 0)
                 {
                     pendingText = string.Join(" ", requests);

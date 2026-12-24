@@ -297,5 +297,8 @@ internal sealed class WakeTracker
         return shorter.All(set.Contains);
     }
 
+    // The keyword/VAD vote heard the wake word that the text matcher missed: the next segment inside the window is the request.
+    public void ArmFromVote(DateTimeOffset now) { lock (gate) { if (armedAt == null) armedAt = now; } }
+
     public void Reset() { lock (gate) { armedAt = null; recent.Clear(); } }
 }
