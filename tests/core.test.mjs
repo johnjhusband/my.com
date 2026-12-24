@@ -25,6 +25,9 @@ test("supervisor prompt names Cortana and keeps myDot", () => {
   assert.match(p, /ONE QUESTION AT A TIME/);
   assert.match(p, /exactly ONE short question per reply/);
   assert.match(p, /COMPLETE WHEN READ ALOUD/);
+  assert.match(p, /REUSE BEFORE SPAWNING/);
+  assert.match(p, /send the follow-up work to it with message_worker instead of starting a new worker/);
+  assert.match(p, /genuinely separate topic, an independent task that must run in parallel/);
   assert.match(p, /Never put substance only in a list or table/);
 });
 
