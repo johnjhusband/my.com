@@ -139,6 +139,7 @@ internal sealed class ListeningController : IDisposable
     public bool RequestOpen { get { lock (sync) return state == ListenState.Listening && pendingText != null; } }
 
     internal static readonly TimeSpan VadHoldLimit = TimeSpan.FromSeconds(6);
+    internal static readonly TimeSpan VadHoldComplete = TimeSpan.FromSeconds(0.5);
 
     private TimeSpan EndPause => TimeSpan.FromSeconds(Math.Clamp(settings.RequestEndSeconds, 0, 30));
 
@@ -163,7 +164,9 @@ internal sealed class ListeningController : IDisposable
                 var seen = new DateTimeOffset(new DateTime(seenTicks, DateTimeKind.Utc), TimeSpan.Zero) - EnergyVad.Hangover;
                 // Raw VAD energy (a TV, a fan, room talk) may defer the request only briefly past the last transcribed speech;
                 // otherwise continuous noise held it open until privacy or the 60 s cap dropped it undelivered.
-                var limit = activity + VadHoldLimit;
+                // A finished sentence ("...?") only waits briefly for more speech; an unfinished one waits longer.
+                var complete = pendingText.TrimEnd().EndsWith('.') || pendingText.TrimEnd().EndsWith('?') || pendingText.TrimEnd().EndsWith('!');
+                var limit = activity + (complete ? VadHoldComplete : VadHoldLimit);
                 if (seen > activity) activity = seen < limit ? seen : limit;
             }
             bool idle;
@@ -586,8 +589,15 @@ internal sealed class ListeningController : IDisposable
             if (pendingText != null)
             {
                 // The wake request is still open: this segment is its continuation, not a new request.
-                pendingText += " " + text;
-                if (segmentActivity > pendingActivity) pendingActivity = segmentActivity;
+                // A repeat of the open request (John saying it again) must neither be appended nor restart the end-of-speech wait.
+                var seenWords = WakeNorm(pendingText);
+                var newWords = WakeNorm(WakeWord.MatchAll(text) is { Count: > 0 } h && h[0].Request.Length > 0 ? h[0].Request : text);
+                if (newWords.Count > 0 && newWords.All(seenWords.Contains)) { /* repeat */ }
+                else
+                {
+                    pendingText += " " + text;
+                    if (segmentActivity > pendingActivity) pendingActivity = segmentActivity;
+                }
             }
             else
             {
@@ -606,6 +616,8 @@ internal sealed class ListeningController : IDisposable
         PollRequest();
         if (requests.Count > 0) StateChanged?.Invoke();
     }
+    private static HashSet<string> WakeNorm(string t) =>
+        t.ToLowerInvariant().Split(new[] { ' ', ',', '.', '!', '?', ';', ':', '\'', '’' }, StringSplitOptions.RemoveEmptyEntries).ToHashSet();
     private string? lastWakeRaw, lastWakeReason;
     private DateTimeOffset lastWakeAt;
 

@@ -133,6 +133,25 @@ internal static class ListeningSelfTests
             Expect(System.Text.Json.JsonSerializer.Serialize(rig.Controller.StatusObject()).Contains("\"wakeRequests\":1"), "The wake counter was not updated on delivery.");
         }
 
+        // 2026-12-24 14:51: a complete sentence under noise is delivered within seconds, and a repeat is not appended or re-waited.
+        using (var rig = new Rig(s => s.RequestEndSeconds = 2.5))
+        {
+            rig.Tick();
+            var start = rig.Now;
+            rig.Controller.CompleteForTest(Seg(), "Hey Cortana, how is listening working?");
+            rig.Now = rig.Now.AddSeconds(1);
+            rig.Controller.CompleteForTest(Seg(), "Hey Cortana, how is listening working?");
+            var at = TimeSpan.Zero;
+            for (var i = 0; i < 12 && rig.Wakes.Count == 0; i++)
+            {
+                rig.Now = rig.Now.AddSeconds(1);
+                rig.Last.Fake.Push(Pcm(Voice(1, 0.25, 70 + i)));
+                rig.Controller.Reconcile(true);
+                if (rig.Wakes.Count > 0) at = rig.Now - start;
+            }
+            Expect(rig.Wakes.SequenceEqual(new[] { "how is listening working?" }) && at <= TimeSpan.FromSeconds(6), "Complete wake sentence was slow or merged with its repeat: " + string.Join("|", rig.Wakes) + " at " + at);
+        }
+
         // Privacy, lock, pause and dictation cancel an open request; nothing is submitted.
         foreach (var cancel in new Action<Rig>[]
         {
