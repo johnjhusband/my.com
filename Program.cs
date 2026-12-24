@@ -111,6 +111,7 @@ internal static class Program
         if (Array.IndexOf(args, "--voice-samples") is var samples and >= 0 && samples + 1 < args.Length) return VoiceSamples(root, Path.GetFullPath(args[samples + 1]), samples + 2 < args.Length ? args[samples + 2] : SampleText);
         if (args.Contains("--speech-check")) return SpeechChecks.RunAsync(root, args).GetAwaiter().GetResult();
         if (args.Contains("--speech-compare")) return SpeechCompare.RunCommand(root, args);
+        if (args.Contains("--speech-record")) return SpeechRecord.RunCommand(root, args);
         if (args.Contains("--prune-sessions")) return SessionPrune.RunCommand(root, args);
         if (args.Contains("--memory-report")) return MemoryReport.RunCommand(root, args);
         EditionInfo edition;

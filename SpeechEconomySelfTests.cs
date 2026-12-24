@@ -14,6 +14,7 @@ internal static class SpeechEconomySelfTests
         CheckResidency(tests);
         CheckWer(tests);
         CheckCompare(tests);
+        CheckSpeechTest(tests);
         CheckWorkerLimits(testRoot, tests);
         CheckPrune(tests);
         CheckMemoryReport(tests);
@@ -122,6 +123,33 @@ internal static class SpeechEconomySelfTests
         tests.Add("Speech comparison harness (fake engines, temp folder): per-engine WER, skipped clips without reference text, engine failure counted as 100%, markdown and JSON output.");
     }
 
+    // Guided speech test: sentence file parsing, clip folder layout, and the plain recommendation. No microphone is opened.
+    private static void CheckSpeechTest(List<string> tests)
+    {
+        var parsed = SpeechRecord.ParseSentences(new[] { "# comment", "  Cortana, stop  ", "", "Second one" });
+        Expect(parsed.Count == 2 && parsed[0] == "Cortana, stop" && SpeechRecord.ClipName(0) == "001", "sentence parser skips comments and blanks");
+        var folder = Path.Combine(Path.GetTempPath(), "mydot-record-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            SpeechRecord.WriteClip(folder, 2, new byte[32000], "Cortana, what time is it");
+            Expect(File.Exists(Path.Combine(folder, "003.wav")) && File.ReadAllText(Path.Combine(folder, "003.txt")) == "Cortana, what time is it", "clip and reference are written together");
+            using var reader = new NAudio.Wave.WaveFileReader(Path.Combine(folder, "003.wav"));
+            Expect(reader.WaveFormat.SampleRate == 16000 && reader.WaveFormat.Channels == 1 && reader.WaveFormat.BitsPerSample == 16, "clips are 16 kHz mono 16-bit");
+            Expect(SpeechCompare.Discover(folder).Count == 1, "the compare harness finds the recorded clip");
+        }
+        finally { try { Directory.Delete(folder, true); } catch { } }
+        ComparisonReport Report(double parakeetErrors, double whisperErrors, int clips = 25)
+        {
+            EngineReport Engine(string name, int errors) => new(name, clips, 0, errors, 1000, errors / 1000.0, errors, 0, 0, 10, 100,
+                Enumerable.Range(0, clips).Select(i => new ClipResult("x.wav", i < 5 ? "Cortana stop" : "hello there", "", i == 10 ? errors : 0, 2, 0, 1, null)).ToList());
+            return new ComparisonReport(DateTime.UtcNow, "t", clips, new List<EngineReport> { Engine("Whisper (x)", (int)whisperErrors), Engine("Parakeet", (int)parakeetErrors) }, new List<string>());
+        }
+        Expect(SpeechCompare.Recommend(Report(5, 5, 10)).StartsWith("Not enough data"), "too few clips gives no verdict");
+        Expect(SpeechCompare.Recommend(Report(0, 0)).Contains("single engine"), "equal accuracy recommends Parakeet alone");
+        Expect(SpeechCompare.Recommend(Report(50, 5)).Contains("Keep Whisper"), "clearly worse Parakeet keeps Whisper");
+        Expect(SpeechCompare.Recommend(Report(16, 5)).Contains("Too close"), "small gap keeps both");
+        tests.Add("Guided speech test: sentence parsing, 16 kHz clip layout with matching reference, and the Parakeet versus Whisper recommendation thresholds (no microphone).");
+    }
     private static void CheckWorkerLimits(string testRoot, List<string> tests)
     {
         var root = Path.Combine(testRoot, "worker-limits-" + Guid.NewGuid().ToString("N"));

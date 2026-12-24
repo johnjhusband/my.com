@@ -121,8 +121,37 @@ internal static class SpeechCompare
             }
             text.AppendLine();
         }
+        text.AppendLine("## Recommendation").AppendLine().AppendLine(Recommend(report)).AppendLine();
         foreach (var skip in report.Skipped) text.AppendLine($"- Skipped {skip}");
         return text.ToString();
+    }
+
+    private static bool IsWake(ClipResult clip) => clip.Reference.Contains("cortana", StringComparison.OrdinalIgnoreCase);
+
+    private static (double Wer, int Words) Subset(EngineReport engine, Func<ClipResult, bool> pick)
+    {
+        var rows = engine.Results.Where(pick).ToList();
+        var words = rows.Sum(r => r.Words);
+        return (words == 0 ? 0 : (double)rows.Sum(r => r.Errors) / words, words);
+    }
+
+    // Plain-language verdict on whether Parakeet alone can replace Whisper. Wake phrases are judged separately because a missed wake word is the worst failure.
+    public static string Recommend(ComparisonReport report)
+    {
+        var whisper = report.Engines.FirstOrDefault(e => e.Engine.StartsWith("Whisper", StringComparison.OrdinalIgnoreCase));
+        var parakeet = report.Engines.FirstOrDefault(e => e.Engine.StartsWith("Parakeet", StringComparison.OrdinalIgnoreCase));
+        if (whisper == null || parakeet == null) return "Cannot recommend: both engines must run on the same clips (see the skipped notes).";
+        if (report.Clips < 20) return $"Not enough data: only {report.Clips} clips. Record at least 20 before choosing an engine.";
+        var all = parakeet.Wer - whisper.Wer;
+        var wakeP = Subset(parakeet, IsWake); var wakeW = Subset(whisper, IsWake);
+        var speedP = parakeet.AudioSeconds > 0 ? parakeet.DecodeSeconds / parakeet.AudioSeconds : 0;
+        var speedW = whisper.AudioSeconds > 0 ? whisper.DecodeSeconds / whisper.AudioSeconds : 0;
+        var facts = $"Overall WER: Parakeet {parakeet.Wer:P1}, Whisper {whisper.Wer:P1}. Wake phrases: Parakeet {wakeP.Wer:P1}, Whisper {wakeW.Wer:P1}. Decode time per audio second: Parakeet {speedP:0.00}, Whisper {speedW:0.00}.";
+        string verdict;
+        if (all <= 0.01 && wakeP.Wer <= wakeW.Wer + 0.05) verdict = "RECOMMENDATION: Parakeet is as accurate as Whisper. Make Parakeet the single engine and remove Whisper.";
+        else if (all >= 0.02 || wakeP.Wer > wakeW.Wer + 0.10) verdict = "RECOMMENDATION: Whisper is clearly more accurate. Keep Whisper and do not drop it.";
+        else verdict = "RECOMMENDATION: Too close to call. Keep both engines for now, or record more sentences.";
+        return verdict + " " + facts;
     }
 
     public static string ToJson(ComparisonReport report) => JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
@@ -131,8 +160,9 @@ internal static class SpeechCompare
     public static int RunCommand(string root, string[] args)
     {
         var at = Array.IndexOf(args, "--speech-compare");
-        if (at < 0 || at + 1 >= args.Length) { Console.Error.WriteLine("Usage: myDot.exe --speech-compare <folder with NAME.wav + NAME.txt> [--engines whisper,parakeet] [--out <folder>] [--download-parakeet]"); return 2; }
-        var folder = Path.GetFullPath(args[at + 1]);
+        var explicitFolder = at >= 0 && at + 1 < args.Length && !args[at + 1].StartsWith("--");
+        if (at < 0) { Console.Error.WriteLine("Usage: myDot.exe --speech-compare [folder with NAME.wav + NAME.txt] [--engines whisper,parakeet] [--out <folder>] [--download-parakeet]"); return 2; }
+        var folder = Path.GetFullPath(explicitFolder ? args[at + 1] : SpeechRecord.DefaultFolder(root));
         if (!Directory.Exists(folder)) { Console.Error.WriteLine("Folder not found: " + folder); return 2; }
         string Option(string name, string fallback) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : fallback; }
         var wanted = Option("--engines", "whisper,parakeet").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(s => s.ToLowerInvariant()).ToHashSet();

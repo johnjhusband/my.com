@@ -1,0 +1,25 @@
+Cortana, what time is it
+Hey Cortana, what's on my calendar this afternoon
+Cortana, open the latest summary and read it to me
+Cortana, remind me to call the dentist at four thirty
+Cortana, are there any workers still running
+Could you move the meeting to Thursday morning instead
+I think we should leave a little earlier because of the traffic
+Please turn the volume down, it is a bit too loud in here
+The weather looks much better than it did yesterday
+Remind me to buy milk, bread and two dozen eggs on the way home
+myDot is my voice assistant for the desktop
+Parakeet and Whisper are two different speech recognition models
+Foundry Local runs the Whisper model on this computer
+Please push the changes to GitHub and open a pull request
+DNA carries genetic information inside every living cell
+The API returned a four hundred and four error for the new endpoint
+My number is five five five, zero one four seven
+The invoice total is one thousand two hundred and thirty four dollars and fifty cents
+Doctor Patel and Sarah Johnson will arrive from Seattle on March the ninth
+Please send the report to Michael Chen and Priya Raman before noon on Friday
+Last week I spent the whole afternoon testing the new microphone settings and I found that the quiet words at the end of a sentence were sometimes lost
+When the meeting finishes, please summarize the key decisions, list who owns each action, and then draft a short follow up email for the whole team
+If the build fails again tonight, roll back to the previous version, keep the logs, and tell me first thing in the morning what went wrong
+The quick brown fox jumps over the lazy dog while the neighbours water their gardens and the children ride their bicycles down the street
+Cortana, stop
