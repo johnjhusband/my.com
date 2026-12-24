@@ -197,19 +197,21 @@ export const checkIdentity = () => ({ ok: true });
 export const authStatus = () => ({ ok: true });
 `;
 
-function startHost(settings) {
-  const base = mkdtempSync(join(tmpdir(), "mydot-lifecycle-"));
+function startHost(settings, reuseBase) {
+  const base = reuseBase ?? mkdtempSync(join(tmpdir(), "mydot-lifecycle-"));
   const runtime = join(base, "runtime");
   const root = join(base, "root");
-  mkdirSync(runtime, { recursive: true });
-  mkdirSync(join(root, "data"), { recursive: true });
-  for (const name of readdirSync(runtimeDir)) if (name.endsWith(".mjs")) copyFileSync(join(runtimeDir, name), join(runtime, name));
-  writeFileSync(join(runtime, "auth.mjs"), AUTH_STUB);
-  const sdk = join(base, "node_modules", "@github", "copilot-sdk");
-  mkdirSync(sdk, { recursive: true });
-  writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@github/copilot-sdk", type: "module", main: "index.mjs", exports: "./index.mjs" }));
-  writeFileSync(join(sdk, "index.mjs"), FAKE_SDK);
-  writeFileSync(join(root, "data", "worker-settings.json"), JSON.stringify({ allowAll: true, ...settings }));
+  if (!reuseBase) {
+    mkdirSync(runtime, { recursive: true });
+    mkdirSync(join(root, "data"), { recursive: true });
+    for (const name of readdirSync(runtimeDir)) if (name.endsWith(".mjs")) copyFileSync(join(runtimeDir, name), join(runtime, name));
+    writeFileSync(join(runtime, "auth.mjs"), AUTH_STUB);
+    const sdk = join(base, "node_modules", "@github", "copilot-sdk");
+    mkdirSync(sdk, { recursive: true });
+    writeFileSync(join(sdk, "package.json"), JSON.stringify({ name: "@github/copilot-sdk", type: "module", main: "index.mjs", exports: "./index.mjs" }));
+    writeFileSync(join(sdk, "index.mjs"), FAKE_SDK);
+    writeFileSync(join(root, "data", "worker-settings.json"), JSON.stringify({ allowAll: true, ...settings }));
+  }
   const logPath = join(base, "sdk.log");
   writeFileSync(logPath, "");
   const child = spawn(process.execPath, [join(runtime, "host.mjs"), root], {
@@ -250,12 +252,12 @@ function startHost(settings) {
     state: id => tasks.get(id)?.state,
     async until(id, state) { return host.waitFor(() => host.state(id) === state && tasks.get(id), `${id} to be ${state}`); },
     notifications: () => events.filter(e => e.type === "message" && e.text.startsWith("NOTE:[worker update]")),
-    async close() {
+    async close(keep = false) {
       if (child.exitCode === null) {
         host.send({ type: "shutdown" });
         await new Promise(resolve => { child.once("exit", resolve); setTimeout(() => { child.kill(); resolve(); }, 5000).unref(); });
       }
-      rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      if (!keep) rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   };
   return host;
@@ -348,6 +350,30 @@ test("fake-session host: park, resume, warm follow-up, close, caps, cancel and s
     await host.until(ids[2], "cancelled");
   } finally {
     await host.close().catch(() => {});
+  }
+});
+
+test("fake-session host: worker interrupted mid-turn by an app restart is auto-resumed with no user action", async () => {
+  const first = startHost({ maxWarm: 3 });
+  let second;
+  try {
+    await first.waitFor(() => first.events.some(e => e.type === "ready"), "host ready");
+    const [w] = await first.script([dispatchStep("Long job", "longjob", "SLOW first pass")]);
+    await first.until(w.id, "running");
+    const sessionId = first.tasks.get(w.id).sessionId;
+    await first.close(true);
+    const saved = JSON.parse(readFileSync(join(first.root, "data", "tasks.json"), "utf8")).find(t => t.id === w.id);
+    assert.equal(saved.state, "interrupted");
+    assert.equal(saved.autoResume, true);
+
+    second = startHost({}, first.base);
+    await second.waitFor(() => second.events.some(e => e.type === "ready"), "relaunched host ready");
+    await second.waitFor(() => second.sdkLog().some(e => e.op === "resume" && e.session === sessionId), "auto resumeSession after relaunch");
+    await second.waitFor(() => second.state(w.id) === "result-ready", "recovered worker finishes");
+    assert.match(second.sdkLog().find(e => e.op === "send" && e.session === sessionId).prompt, /myDot recovery/);
+  } finally {
+    await second?.close().catch(() => {});
+    rmSync(first.base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
