@@ -94,7 +94,8 @@ internal static class SelfTests
                 CheckComposer(testRoot, tests);
                 TelemetrySelfTests.Run(testRoot, tests);
                 CheckVoice(testRoot, tests);
-        ListeningSelfTests.Run(testRoot, tests);
+                ListeningSelfTests.Run(testRoot, tests);
+                SpeechEconomySelfTests.Run(testRoot, tests);
                 SherpaSelfTests.Run(root, tests);
             }
             finally

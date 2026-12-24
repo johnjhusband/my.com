@@ -41,4 +41,6 @@ SOFTWARE.
 sherpa-onnx (org.k2fsa.sherpa.onnx) - Apache License 2.0 - https://github.com/k2-fsa/sherpa-onnx
 NVIDIA Parakeet-TDT-0.6B-v2 speech recognition model - CC-BY-4.0 - https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
 Converted to ONNX int8 by the k2-fsa/sherpa-onnx project. Downloaded on first use into data\speech\sherpa; the archive SHA-256 is recorded in models.json.
-Silero VAD (MIT) and the sherpa-onnx keyword-spotting model are added in a later release; their notices will be listed here.
+Optional wake-word models (not bundled, not downloaded by the app; placed by hand under data\speech\kws, Settings > Listening > keyword spotter, default OFF):
+sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 keyword-spotting model (k2-fsa/sherpa-onnx release "kws-models", SHA-256 f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a) - model card states Apache License 2.0; trained on GigaSpeech, whose own data terms were not reviewed.
+Silero VAD silero_vad.onnx (snakers4/silero-vad, via the k2-fsa/sherpa-onnx "asr-models" release, SHA-256 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6) - MIT License.

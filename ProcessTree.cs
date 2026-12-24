@@ -23,19 +23,23 @@ internal static class ProcessTree
     }
 
     // Working set in MB of descendants of rootPid whose process name starts with namePrefix.
-    public static double DescendantMemoryMb(int rootPid, string namePrefix)
+    public static double DescendantMemoryMb(int rootPid, string namePrefix) => DescendantMemory(rootPid, namePrefix).WorkingSetMb;
+
+    // Process count plus working set and private bytes (MB) of the matching descendants.
+    public static (int Count, double WorkingSetMb, double PrivateMb) DescendantMemory(int rootPid, string namePrefix)
     {
-        double total = 0;
+        double ws = 0, priv = 0; var count = 0;
         foreach (var pid in Descendants(rootPid))
         {
             try
             {
                 using var p = Process.GetProcessById(pid);
-                if (p.ProcessName.StartsWith(namePrefix, StringComparison.OrdinalIgnoreCase)) total += p.WorkingSet64 / 1048576.0;
+                if (!p.ProcessName.StartsWith(namePrefix, StringComparison.OrdinalIgnoreCase)) continue;
+                count++; ws += p.WorkingSet64 / 1048576.0; priv += p.PrivateMemorySize64 / 1048576.0;
             }
             catch { }
         }
-        return Math.Round(total, 1);
+        return (count, Math.Round(ws, 1), Math.Round(priv, 1));
     }
 
     private static List<(int, int)> Snapshot()

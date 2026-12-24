@@ -147,9 +147,42 @@ internal sealed class LocalSpeech : IAsyncDisposable
     private WhisperProcessor? processor;
     private SpeechProfile? activeProfile;
     private bool managerCreated;
+    private SpeechProfile? reloadProfile;
+    private long lastUsedTicks = DateTime.UtcNow.Ticks;
     public bool Ready => activeProfile != null;
     public SpeechProfile? ActiveProfile => activeProfile;
+    // True when the model is not in memory but will be loaded on demand (after an idle unload, or deferred at startup).
+    public bool CanReload => activeProfile == null && reloadProfile != null;
+    public DateTime LastUsedUtc => new(Interlocked.Read(ref lastUsedTicks), DateTimeKind.Utc);
     public LocalSpeech(string root) { this.root = root; }
+
+    private void Touch() => Interlocked.Exchange(ref lastUsedTicks, DateTime.UtcNow.Ticks);
+
+    // Remembers the profile to load later without loading it now (single-engine mode keeps Whisper out of memory until needed).
+    public void Defer(SpeechProfile profile) { if (activeProfile == null) reloadProfile = profile; }
+
+    // Loads the remembered profile if the model is not in memory. Safe to call repeatedly and from several callers.
+    public async Task EnsureLoadedAsync(Action<string> progress, CancellationToken token)
+    {
+        if (Ready) return;
+        var profile = reloadProfile;
+        if (profile == null) throw new InvalidOperationException("Local speech is not ready.");
+        await InitializeAsync(progress, token, profile);
+    }
+
+    // Idle unload: frees the model but remembers it, so the next use reloads it. Waits for an in-flight transcription.
+    public async Task<bool> UnloadForIdleAsync()
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (activeProfile == null) return false;
+            reloadProfile = activeProfile;
+            await UnloadAsync();
+            return true;
+        }
+        finally { gate.Release(); }
+    }
 
     public async Task InitializeAsync(Action<string> progress, CancellationToken token, SpeechProfile? profile = null)
     {
@@ -157,8 +190,9 @@ internal sealed class LocalSpeech : IAsyncDisposable
         try
         {
             profile = SpeechProfiles.Get((profile ?? SpeechProfiles.Load(root)).Id);
-            if (activeProfile?.Id == profile.Id) return;
+            if (activeProfile?.Id == profile.Id) { Touch(); return; }
             await UnloadAsync();
+            Touch();
             if (!profile.IsFoundry)
             {
                 var path = await SpeechProfiles.EnsureModelAsync(root, profile, progress, token);
@@ -172,7 +206,7 @@ internal sealed class LocalSpeech : IAsyncDisposable
                     .WithThreads(Math.Clamp(Environment.ProcessorCount / 2, 1, 8))
                     .Build();
                 token.ThrowIfCancellationRequested();
-                activeProfile = profile;
+                activeProfile = profile; reloadProfile = null;
                 progress($"{profile.Label} ready. Dictation mic closed.");
                 return;
             }
@@ -207,7 +241,7 @@ internal sealed class LocalSpeech : IAsyncDisposable
             progress($"Loading {profile.Label}...");
             await candidate.LoadAsync(token);
             token.ThrowIfCancellationRequested();
-            activeProfile = profile;
+            activeProfile = profile; reloadProfile = null;
             progress($"{profile.Label} ready. Dictation mic closed.");
         }
         catch { await UnloadAsync(); throw; }
@@ -218,10 +252,13 @@ internal sealed class LocalSpeech : IAsyncDisposable
 
     public async Task<string> TranscribeAsync(string path, CancellationToken token, string? hint = null)
     {
+        // After an idle unload the model is brought back here, so a recording made meanwhile is transcribed once it has loaded.
+        if (!Ready && CanReload) await EnsureLoadedAsync(_ => { }, token);
         await gate.WaitAsync(token);
         try
         {
             if (!Ready) throw new InvalidOperationException("Local speech is not ready.");
+            Touch();
             token.ThrowIfCancellationRequested();
             if (!HasSignal(path)) return "";
             if (processor != null)

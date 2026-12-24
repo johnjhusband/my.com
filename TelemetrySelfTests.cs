@@ -44,6 +44,8 @@ internal static class TelemetrySelfTests
 
             // Retention: 7 days and a size cap, oldest first.
             var today = new DateTime(2026, 12, 23);
+            // The live log above is named after the real date; remove it so only the synthetic fixture dates are measured.
+            File.Delete(Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl"));
             foreach (var name in new[] { "2026-12-01", "2026-12-15", "2026-12-20", "2026-12-22", "2026-12-23" })
                 File.WriteAllBytes(Path.Combine(dir, name + ".jsonl"), new byte[1000]);
             tel.Flush();

@@ -86,7 +86,12 @@ internal sealed partial class MainForm : Form
         if (runtime.ProcessId is int pid)
         {
             try { using var node = Process.GetProcessById(pid); gauges["runtimeWorkingSetMB"] = Math.Round(node.WorkingSet64 / 1048576.0, 1); } catch { }
-            try { gauges["copilotRuntimeMB"] = ProcessTree.DescendantMemoryMb(pid, "copilot-runtime"); } catch { }
+            try
+            {
+                var m = ProcessTree.DescendantMemory(pid, "copilot-runtime");
+                gauges["copilotRuntimeMB"] = m.WorkingSetMb; gauges["copilotRuntimePrivateMB"] = m.PrivateMb; gauges["copilotRuntimeCount"] = m.Count;
+            }
+            catch { }
         }
         gauges["parakeetState"] = sherpa?.State.ToString();
         var states = taskData.Values.Select(t => t.GetProperty("state").GetString()).ToList();
@@ -225,7 +230,7 @@ internal sealed partial class MainForm : Form
             shownOnce = true;
             SaveHealth();
             try { runtime.Start(); } catch (Exception e) { Append("Runtime", e.Message); }
-            await PrepareSpeechAsync();
+            await PrepareSpeechAsync(startup: true);
         };
         FormClosing += OnClosing;
         Resize += (_, _) =>
@@ -262,6 +267,7 @@ internal sealed partial class MainForm : Form
         settingsMenu.Items.Add("Change stop-speaking shortcut...", null, (_, _) => ChangeStopHotkey());
         settingsMenu.Items.Add("Restart Copilot runtime", null, async (_, _) => await RestartRuntimeAsync());
         settingsMenu.Items.Add("Copilot sign-in account (pinned)...", null, async (_, _) => await ChangePinnedLoginAsync());
+        settingsMenu.Items.Add("Worker limits (idle minutes, warm, live)...", null, (_, _) => ShowWorkerLimits());
         settingsMenu.Items.Add("Retry speech setup", null, async (_, _) => await PrepareSpeechAsync());
         settingsMenu.Items.Add("Voice settings (voice, speed, volume, test)...", null, (_, _) => ShowVoiceSettings());
         settingsMenu.Items.Add(new ToolStripSeparator());
@@ -648,7 +654,7 @@ internal sealed partial class MainForm : Form
         if (exiting || transitioning || preparingSpeech) return;
         if (recorder.IsOpen) { await StopRecordingAsync(true); return; }
         if (transcribing) { Append("myDot", "Still transcribing the previous recording. Microphone is CLOSED."); return; }
-        if (!speech.Ready) { ShowWindow(); Append("myDot", "Local speech is not ready. You can type a request or retry speech setup."); return; }
+        if (!speech.Ready && !speech.CanReload) { ShowWindow(); Append("myDot", "Local speech is not ready. You can type a request or retry speech setup."); return; }
         voice.Stop();
         transitioning = true;
         listening.Reconcile(false); // listening yields the microphone to dictation
@@ -657,6 +663,7 @@ internal sealed partial class MainForm : Form
             utterance?.Dispose();
             utterance = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             recorder.Start();
+            BeginDictationEngineLoad();
             gainMonitor.Start();
             recordingLimit.Start();
             microphone.Text = ComposerSettings.DictatingLabel(ComposerSettings.AutoSendOnMicOff(root));
@@ -727,9 +734,9 @@ internal sealed partial class MainForm : Form
             var token = utterance?.Token ?? lifetime.Token;
             await File.WriteAllBytesAsync(path, audio, token);
             Array.Clear(audio);
-            speechStatus.Text = "Transcribing locally (dictation mic closed)...";
+            speechStatus.Text = speech.Ready || sherpa.Ready ? "Transcribing locally (dictation mic closed)..." : "Loading the speech model, then transcribing (dictation mic closed)...";
             var watch = Stopwatch.StartNew();
-            var text = await Task.Run(() => speech.TranscribeAsync(path, token), token);
+            var text = await Task.Run(() => TranscribeDictationAsync(path, token), token);
             watch.Stop();
             lastRecognitionMilliseconds = watch.ElapsedMilliseconds;
             token.ThrowIfCancellationRequested();
@@ -737,7 +744,7 @@ internal sealed partial class MainForm : Form
             request.Text = ComposerSettings.AppendDictation(request.Text, text);
             request.SelectionStart = request.TextLength;
             ShowWindow();
-            Append("Speech", $"{speech.ActiveProfile?.Label}: {watch.Elapsed.TotalSeconds:F2}s recognition (after capture).");
+            Append("Speech", $"{lastDictationEngine}: {watch.Elapsed.TotalSeconds:F2}s recognition (after capture).");
             if (ComposerSettings.AutoSendOnMicOff(root)) await SubmitAsync();
             else Append("myDot", "Dictation added to the request box. Press Enter to send.");
         }
@@ -749,7 +756,7 @@ internal sealed partial class MainForm : Form
             if (File.Exists(path)) File.Delete(path);
             transcribing = false;
             discard.Enabled = false;
-            speechStatus.Text = $"{speech.ActiveProfile?.Label ?? "Speech unavailable"}. Dictation mic closed.";
+            speechStatus.Text = SpeechStatusText();
             UpdateSpeechControls();
             SaveHealth();
         }
@@ -810,11 +817,54 @@ internal sealed partial class MainForm : Form
         catch (Exception e) { Append("Runtime", e.Message); }
     }
 
-    private async Task PrepareSpeechAsync()
+    private string lastDictationEngine = "";
+
+    // Dictation starts recording at once; the engine that will transcribe it loads in the background while the user talks.
+    private void BeginDictationEngineLoad()
+    {
+        if (SingleEngine.Effective(listening.Settings))
+        {
+            if (!sherpa.Ready) _ = sherpa.EnsureLoadedAsync();
+            return;
+        }
+        LoadWhisperInBackground("dictation");
+    }
+
+    // Single-engine mode: Parakeet (in chunks, like Whisper) and Whisper only if Parakeet cannot load or decode.
+    private async Task<string> TranscribeDictationAsync(string path, CancellationToken token)
+    {
+        if (SingleEngine.Effective(listening.Settings))
+        {
+            try
+            {
+                await sherpa.EnsureLoadedAsync(null, token).WaitAsync(token);
+                if (sherpa.Ready)
+                {
+                    lastDictationEngine = "Parakeet";
+                    var text = await DictationChunker.TranscribeAsync(path, part => Task.Run(() => sherpa.Transcribe(part, token), token), token);
+                    parakeetUnwantedSince = DateTimeOffset.UtcNow; // grace period restarts after use
+                    return text;
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* Whisper below */ }
+        }
+        lastDictationEngine = speech.ActiveProfile?.Label ?? SpeechProfiles.Load(root).Label;
+        return await speech.TranscribeAsync(path, token);
+    }
+
+    private async Task PrepareSpeechAsync(bool startup = false)
     {
         if (exiting || preparingSpeech || transcribing || recorder.IsOpen) return;
         if (speechOptions.SelectedItem is not SpeechProfile profile) return;
         if (speech.ActiveProfile?.Id == profile.Id) return;
+        if (startup && SingleEngine.DeferWhisperAtStartup(listening.Settings))
+        {
+            speech.Defer(profile);
+            speechStatus.Text = "Parakeet is the single speech engine; Whisper loads only if needed. Dictation mic closed.";
+            UpdateSpeechControls();
+            return;
+        }
         preparingSpeech = true;
         UpdateSpeechControls();
         var privateBefore = Process.GetCurrentProcess().PrivateMemorySize64;
@@ -845,7 +895,7 @@ internal sealed partial class MainForm : Form
     {
         var busy = exiting || preparingSpeech || transitioning || transcribing;
         speechOptions.Enabled = !busy && !recorder.IsOpen;
-        toggle.Enabled = !busy && (recorder.IsOpen || speech.Ready);
+        toggle.Enabled = !busy && (recorder.IsOpen || speech.Ready || speech.CanReload);
         listening?.Reconcile(false);
     }
 
@@ -1439,6 +1489,35 @@ internal sealed partial class MainForm : Form
         approvalsPage.Text = "Approvals (0)";
         try { await runtime.DisposeAsync(); runtime.Start(); }
         catch (Exception e) { Append("Runtime", e.Message); }
+    }
+    private void ShowWorkerLimits()
+    {
+        var current = WorkerSettings.LoadLimits(root);
+        using var dialog = new Form { Text = "Worker limits", Width = 560, Height = 300, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4, Padding = new Padding(10) };
+        table.ColumnStyles.Add(new(SizeType.Percent, 100)); table.ColumnStyles.Add(new(SizeType.Absolute, 90));
+        NumericUpDown Add(string text, int row, int min, int max, int value)
+        {
+            table.Controls.Add(new Label { Text = text, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, row);
+            var box = new NumericUpDown { Minimum = min, Maximum = max, Value = Math.Clamp(value, min, max), Dock = DockStyle.Fill, AccessibleName = text };
+            table.Controls.Add(box, 1, row);
+            return box;
+        }
+        var idle = Add("Minutes an idle worker stays open before it is parked (1-240)", 0, 1, 240, current.IdleMinutes);
+        var warm = Add("Most idle workers kept open at once (0-6; 0 parks every worker when its turn ends)", 1, 0, 6, current.MaxWarm);
+        var live = Add("Most workers open at once, running plus idle (1-12; at least the idle count)", 2, 1, 12, current.MaxLive);
+        var note = new Label { Text = "A parked worker keeps its saved session and the supervisor can resume it; only memory is released. Applies to the next worker action, no restart needed.", Dock = DockStyle.Fill, AutoSize = false };
+        table.Controls.Add(note, 0, 3); table.SetColumnSpan(note, 2);
+        var ok = new Button { Text = "Save", DialogResult = DialogResult.OK, Dock = DockStyle.Bottom, Height = 36 };
+        dialog.Controls.Add(table); dialog.Controls.Add(ok);
+        dialog.AcceptButton = ok;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            var saved = WorkerSettings.SaveLimits(root, (int)idle.Value, (int)warm.Value, (int)live.Value);
+            Append("Settings", $"Worker limits saved: idle {saved.IdleMinutes} min, {saved.MaxWarm} idle open, {saved.MaxLive} open in total.");
+        }
+        catch (Exception e) { Append("Settings", e.Message); }
     }
     private async Task ChangePinnedLoginAsync()
     {

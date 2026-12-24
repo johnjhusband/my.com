@@ -33,6 +33,20 @@ git switch main                                          # return from an in-pla
 
 See `CONTRIBUTING.md` for the worker release flow.
 
+## Comparing Whisper and Parakeet (offline, no microphone)
+
+1. Turn on **Settings > Listening > Keep audio for diagnosis** and talk normally. Segments are saved UNENCRYPTED under `data\listening\debug` and deleted after 24 hours, so copy the ones you want right away.
+2. Put the WAV files in a folder and write the words actually spoken in a same-named text file (`clip1.wav` + `clip1.txt`). Clips without a `.txt` are skipped.
+3. Run `myDot.exe --speech-compare <folder> [--engines whisper,parakeet] [--out <folder>] [--download-parakeet]`. It prints and writes `speech-compare.md` and `speech-compare.json` with word error rate (substitutions, deletions, insertions) and decode time per engine and per clip. Parakeet is skipped when its model is not installed unless `--download-parakeet` is given.
+4. If Parakeet wins, tick **Use Parakeet as the only speech engine** in Listening settings. The default is unchanged (Whisper stays the dictation engine).
+
+## Maintenance commands
+
+All are read-only unless stated; none runs automatically.
+
+- `myDot.exe --prune-sessions [--days N] [--state-dir PATH]` lists Copilot session folders under `~\.copilot\session-state` older than N days (default 30, minimum 7) that myDot does not reference and no running process is using. **Dry run only.** Add `--apply` to delete exactly that list.
+- `myDot.exe --memory-report [--days N] [--out FOLDER]` reads `data\telemetry` and writes `memory-report.md`: copilot-runtime memory against live worker sessions and the estimated MB per extra session.
+
 ## Rollback after a bad update
 
 Each update keeps the previous app as a known-good copy under `data\updates\known-good` (newest 3). A watchdog in `runtime\apply-update.ps1` rolls back automatically if a new version does not report healthy within 120 s, crashes or hangs, or crashes 3 times in 5 minutes, and blocks that version. If myDot will not start, double-click `Rollback-MyDot.cmd` (or run `.\Rollback-MyDot.ps1 -List` / `-Latest` / `-Version 0.15.0`). When it runs, use Settings > Roll back to previous version. `-Unblock <version>` allows a blocked version again. Only `app\` and `data\updates\` are touched.
