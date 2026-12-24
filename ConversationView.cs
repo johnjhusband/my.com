@@ -65,11 +65,11 @@ internal static class ConversationView
             {
                 var final = lastReplyAt.TryGetValue(turnOf[i], out var at) && at == i;
                 if (noiseTurn)
-                    items.Add(Make(ViewKind.Reply, e, "Cortana (automatic reply)", "Reply to " + (kind == Turn.Startup ? "startup turn" : "recovery turn") + ": " + Brief(Markdown.Plain(e.Text)), true, false, false, hideDetails, expanded));
+                    items.Add(Make(ViewKind.Reply, e, $"{Edition.Current.AssistantName} (automatic reply)", "Reply to " + (kind == Turn.Startup ? "startup turn" : "recovery turn") + ": " + Brief(Markdown.Plain(e.Text)), true, false, false, hideDetails, expanded));
                 else if (final)
-                    items.Add(Make(ViewKind.Reply, e, "Cortana - ANSWER", Brief(Markdown.Plain(e.Text)), false, true, i == latest, false, expanded));
+                    items.Add(Make(ViewKind.Reply, e, $"{Edition.Current.AssistantName} - ANSWER", Brief(Markdown.Plain(e.Text)), false, true, i == latest, false, expanded));
                 else
-                    items.Add(Make(ViewKind.Reply, e, "Cortana (earlier in this turn)", Brief(Markdown.Plain(e.Text)), true, false, false, hideDetails, expanded));
+                    items.Add(Make(ViewKind.Reply, e, $"{Edition.Current.AssistantName} (earlier in this turn)", Brief(Markdown.Plain(e.Text)), true, false, false, hideDetails, expanded));
             }
             else
             {

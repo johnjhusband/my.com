@@ -67,6 +67,7 @@ internal static class WakeWord
     private static WakeMatch? Match(string? text, bool segmentStart)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
+        if (!Edition.Current.IsDefault) return EditionWake.Match(text);
         var words = Tokenize(text);
         var at = 0;
         if (words.Count > 1 && Fillers.Contains(words[0].Word)) at = 1;
@@ -96,7 +97,7 @@ internal static class WakeWord
         return null;
     }
 
-    public const string VocabularyPrompt = "Court Anna, what time is it? Hey Cortana. myDot.";
+    public static string VocabularyPrompt => Edition.Current.VocabularyPrompt;
 
     private static readonly HashSet<string> AnnaWords = new() { "anna", "ana", "anah", "annah", "hanna", "hana" };
     private static readonly HashSet<string> BareWords = new() { "court", "cort", "cart", "port", "quart", "corn", "core", "kort", "caught", "cord", "hort" };

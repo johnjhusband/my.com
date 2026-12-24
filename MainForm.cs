@@ -16,11 +16,11 @@ internal sealed partial class MainForm : Form
     private readonly NotifyIcon tray;
     private readonly Icon appIcon = AppTheme.CreateIcon();
     private readonly Label microphone = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Text = "DICTATION MIC CLOSED", Font = new Font("Segoe UI", 11, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft };
-    private readonly Label runtimeStatus = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Text = "Copilot: starting...", Tag = "muted" };
+    private readonly Label runtimeStatus = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Text = $"{Edition.Current.EngineLabel}: starting...", Tag = "muted" };
     private readonly Label speechStatus = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Text = "Speech: preparing local model...", Tag = "muted" };
     private readonly Label gainStatus = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Text = "Windows input level: 100% on each listen. Monitoring is off.", Tag = "muted", TextAlign = ContentAlignment.MiddleLeft };
     private readonly Label heroSubtitle = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Tag = "hero" };
-    private string HeroText() => $"Your Microsoft AI supervisor. Say Cortana or myDot; Ctrl+Alt+P goes private.  |  {WorkerSettings.Label(WorkerSettings.AllowAll(root))}";
+    private string HeroText() => Edition.Current.IsDefault ? $"Your Microsoft AI supervisor. Say Cortana or myDot; Ctrl+Alt+P goes private.  |  {WorkerSettings.Label(WorkerSettings.AllowAll(root))}" : $"Your AI supervisor on your own {Edition.Current.EngineLabel} sign-in. Say {Edition.Current.AssistantName}; Ctrl+Alt+P goes private.  |  {WorkerSettings.Label(WorkerSettings.AllowAll(root))}";
     private readonly Label shortcutHint = new() { Dock = DockStyle.Fill, AutoEllipsis = true, Tag = "muted", TextAlign = ContentAlignment.MiddleRight };
     private readonly ProgressBar signal = new() { Width = 96, Height = 14, AccessibleName = "Microphone signal strength", Style = ProgressBarStyle.Continuous };
     private readonly Label signalStatus = new() { Width = 175, Text = "Signal: microphone closed", Tag = "muted", TextAlign = ContentAlignment.MiddleLeft };
@@ -141,7 +141,7 @@ internal sealed partial class MainForm : Form
         {
             if (exiting) return;
             ready = false; send.Enabled = false;
-            runtimeStatus.Text = "Copilot: stopped - use Restart runtime";
+            runtimeStatus.Text = $"{Edition.Current.EngineLabel}: stopped - use Restart runtime";
             Append("Runtime", text);
         });
         hotkey.Pressed += async () => await ToggleAsync();
@@ -260,8 +260,8 @@ internal sealed partial class MainForm : Form
         var settingsMenu = new ContextMenuStrip();
         settingsMenu.Items.Add("Change listening shortcut...", null, (_, _) => ChangeHotkey());
         settingsMenu.Items.Add("Change stop-speaking shortcut...", null, (_, _) => ChangeStopHotkey());
-        settingsMenu.Items.Add("Restart Copilot runtime", null, async (_, _) => await RestartRuntimeAsync());
-        settingsMenu.Items.Add("Copilot sign-in account (pinned)...", null, async (_, _) => await ChangePinnedLoginAsync());
+        settingsMenu.Items.Add($"Restart {Edition.Current.EngineLabel} runtime", null, async (_, _) => await RestartRuntimeAsync());
+        if (Edition.Current.Engine == "copilot") settingsMenu.Items.Add("Copilot sign-in account (pinned)...", null, async (_, _) => await ChangePinnedLoginAsync());
         settingsMenu.Items.Add("Retry speech setup", null, async (_, _) => await PrepareSpeechAsync());
         settingsMenu.Items.Add("Voice settings (voice, speed, volume, test)...", null, (_, _) => ShowVoiceSettings());
         settingsMenu.Items.Add(new ToolStripSeparator());
@@ -397,7 +397,9 @@ internal sealed partial class MainForm : Form
         AnnounceUpdatedVersion();
         if (history.Entries.Count == 0)
         {
-            Append("myDot", "Say Cortana (or myDot) followed by a request: always-on listening is ON by default and the banner above always shows LISTENING or PRIVATE (Ctrl+Alt+P toggles privacy). To dictate instead, click Start dictating, speak, then click Stop and submit (with auto-send off it reads Stop and add to message).\n\nmyDot supervises separate GitHub Copilot workers. Closing minimizes to the taskbar; opening myDot again reveals this window. Conversation, drafts and unfinished work recover after restart. Settings > Exit pauses work.");
+            Append("myDot", Edition.Current.IsDefault
+                ? "Say Cortana (or myDot) followed by a request: always-on listening is ON by default and the banner above always shows LISTENING or PRIVATE (Ctrl+Alt+P toggles privacy). To dictate instead, click Start dictating, speak, then click Stop and submit (with auto-send off it reads Stop and add to message).\n\nmyDot supervises separate GitHub Copilot workers. Closing minimizes to the taskbar; opening myDot again reveals this window. Conversation, drafts and unfinished work recover after restart. Settings > Exit pauses work."
+                : $"Say {Edition.Current.AssistantName} followed by a request. This edition starts PRIVATE (microphone closed); Ctrl+Alt+P toggles privacy and the banner above always shows LISTENING or PRIVATE. To dictate instead, click Start dictating, speak, then click Stop and submit.\n\nmyDot supervises separate {Edition.Current.EngineLabel} workers on your own sign-in. Closing minimizes to the taskbar; opening myDot again reveals this window. Conversation, drafts and unfinished work recover after restart. Settings > Exit pauses work.");
             Append("Compare speech models", "Choose a model and wait for ready, then click Start dictating, speak and click Stop and submit.\n\nWindows input level is set to 100% on each listen and checked every 150 ms while listening. Monitoring stops with capture; this is not a microphone-driver repair.");
         }
     }
@@ -590,7 +592,7 @@ internal sealed partial class MainForm : Form
         else if (isCortana && item.Final)
         {
             if (item.Latest) latestStart = conversation.TextLength;
-            Write($"{barText}\u25B6 {(item.Latest ? "LATEST ANSWER from Cortana" : "Cortana - ANSWER")}  {time}\n", bar, tint, big);
+            Write($"{barText}\u25B6 {(item.Latest ? $"LATEST ANSWER from {Edition.Current.AssistantName}" : $"{Edition.Current.AssistantName} - ANSWER")}  {time}\n", bar, tint, big);
         }
         else
             Write($"{barText}{item.Heading}  {time}\n", bar, tint, bold);
@@ -798,7 +800,7 @@ internal sealed partial class MainForm : Form
         var text = request.Text.Trim();
         if (text.Length == 0 && staged.Count == 0) return;
         if (text.Length == 0) text = "(see pasted attachments)";
-        if (!ready) { Append("myDot", "Copilot is not ready. The request remains in the input box."); return; }
+        if (!ready) { Append("myDot", $"{Edition.Current.EngineLabel} is not ready. The request remains in the input box."); return; }
         try
         {
             var attachments = staged.ToList();
@@ -856,7 +858,7 @@ internal sealed partial class MainForm : Form
         switch (type)
         {
             case "ready":
-                ready = true; send.Enabled = true; runtimeStatus.Text = "Copilot: ready";
+                ready = true; send.Enabled = true; runtimeStatus.Text = $"{Edition.Current.EngineLabel}: ready";
                 foreach (var task in message.GetProperty("tasks").EnumerateArray()) UpdateTask(task);
                 foreach (var pending in history.Composer.Pending.ToArray()) _ = ResendAsync(pending);
                 GreetOnce();
@@ -885,7 +887,7 @@ internal sealed partial class MainForm : Form
             }
             case "auth":
                 copilotAuth = CopilotAuthSettings.Parse(message);
-                if (copilotAuth is { Ok: false } bad) Append("Copilot sign-in", bad.Message);
+                if (copilotAuth is { Ok: false } bad) Append($"{Edition.Current.EngineLabel} sign-in", bad.Message);
                 break;
             case "tasks-removed":
                 foreach (var removed in message.GetProperty("ids").EnumerateArray())
@@ -901,7 +903,7 @@ internal sealed partial class MainForm : Form
             case "supervisor-state":
                 var wasBusy = supervisorBusy;
                 supervisorBusy = message.GetProperty("busy").GetBoolean();
-                runtimeStatus.Text = supervisorBusy ? "Copilot: supervising..." : "Copilot: ready";
+                runtimeStatus.Text = supervisorBusy ? $"{Edition.Current.EngineLabel}: supervising..." : $"{Edition.Current.EngineLabel}: ready";
                 if (wasBusy && !supervisorBusy) listening?.ReplyFinished();
                 break;
             case "message":
@@ -939,7 +941,7 @@ internal sealed partial class MainForm : Form
             case "error": Append("Error", message.GetProperty("text").GetString() ?? "Unknown error"); break;
             case "fatal":
                 ready = false; send.Enabled = false;
-                runtimeStatus.Text = "Copilot: unavailable - restart runtime";
+                runtimeStatus.Text = $"{Edition.Current.EngineLabel}: unavailable - restart runtime";
                 Append("Runtime", message.GetProperty("text").GetString() ?? "");
                 break;
         }

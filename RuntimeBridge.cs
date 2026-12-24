@@ -29,6 +29,7 @@ internal sealed class RuntimeBridge : IAsyncDisposable
         };
         info.ArgumentList.Add(Path.Combine(root, "runtime", "host.mjs"));
         info.ArgumentList.Add(root);
+        info.Environment["MYDOT_EDITION"] = Edition.Current.Id;
         job = new ChildProcessJob();
         process = new Process { StartInfo = info, EnableRaisingEvents = true };
         process.OutputDataReceived += (_, e) =>
@@ -46,7 +47,7 @@ internal sealed class RuntimeBridge : IAsyncDisposable
         {
             string detail;
             lock (errors) detail = string.Join(Environment.NewLine, errors);
-            Failed?.Invoke("Copilot runtime stopped." + (detail.Length > 0 ? Environment.NewLine + detail : ""));
+            Failed?.Invoke($"{Edition.Current.EngineLabel} runtime stopped." + (detail.Length > 0 ? Environment.NewLine + detail : ""));
         };
         var started = false;
         try
@@ -70,7 +71,7 @@ internal sealed class RuntimeBridge : IAsyncDisposable
         var clock = Stopwatch.StartNew();
         try
         {
-            if (process == null || process.HasExited) throw new InvalidOperationException("Copilot runtime is not running.");
+            if (process == null || process.HasExited) throw new InvalidOperationException($"{Edition.Current.EngineLabel} runtime is not running.");
             await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(command));
             await process.StandardInput.FlushAsync();
         }

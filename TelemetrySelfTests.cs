@@ -43,13 +43,14 @@ internal static class TelemetrySelfTests
             queue.CompleteAdding();
 
             // Retention: 7 days and a size cap, oldest first.
-            var today = new DateTime(2026, 12, 23);
-            foreach (var name in new[] { "2026-12-01", "2026-12-15", "2026-12-20", "2026-12-22", "2026-12-23" })
+            var today = DateTime.Now.Date;
+            string Day(int back) => today.AddDays(-back).ToString("yyyy-MM-dd");
+            foreach (var name in new[] { Day(22), Day(8), Day(3), Day(1), Day(0) })
                 File.WriteAllBytes(Path.Combine(dir, name + ".jsonl"), new byte[1000]);
             tel.Flush();
             tel.Prune(capBytes: 2500, now: today);
-            var left = new DirectoryInfo(dir).GetFiles("2026-*.jsonl").Select(f => f.Name).OrderBy(n => n).ToList();
-            if (left.Contains("2026-12-01.jsonl") || left.Contains("2026-12-15.jsonl") || left.Count != 2 || left[^1] != "2026-12-23.jsonl")
+            var left = new DirectoryInfo(dir).GetFiles("20*.jsonl").Select(f => f.Name).OrderBy(n => n).ToList();
+            if (left.Contains(Day(22) + ".jsonl") || left.Contains(Day(8) + ".jsonl") || left.Count != 2 || left[^1] != Day(0) + ".jsonl")
                 throw new Exception("Retention left: " + string.Join(",", left));
             tests.Add("Telemetry: synthetic UI hang is detected with duration and breadcrumb cause, slow-op and sample records are written (counts and sizes only), retention prunes by age and size.");
 

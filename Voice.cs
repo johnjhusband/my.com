@@ -57,9 +57,9 @@ internal sealed class VoiceSettings
 
 internal static class VoiceGreeting
 {
-    public const string Text = "Hi, I'm Cortana. Would you like me to take notes?";
+    public static string Text => $"Hi, I'm {Edition.Current.AssistantName}. Would you like me to take notes?";
     // Spoken form only: the voice says "Court Anna" so that the name is pronounced and later recognized as the wake name.
-    public const string SpokenText = "Hi, I'm Court Anna. Would you like me to take notes?";
+    public static string SpokenText => $"Hi, I'm {Edition.Current.SpokenName}. Would you like me to take notes?";
     public static readonly TimeSpan MinimumGap = TimeSpan.FromSeconds(60);
     // A relaunch loop must not repeat the greeting; a real start or an update relaunch is always far apart.
     public static bool ShouldGreet(VoiceSettings settings, DateTimeOffset? lastGreeted, DateTimeOffset now) =>

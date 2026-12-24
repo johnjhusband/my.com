@@ -93,6 +93,7 @@ internal static class SelfTests
                 CheckClipboardImages(tests);
                 CheckComposer(testRoot, tests);
                 TelemetrySelfTests.Run(testRoot, tests);
+                EditionSelfTests.Run(testRoot, tests);
                 CheckVoice(testRoot, tests);
         ListeningSelfTests.Run(testRoot, tests);
                 SherpaSelfTests.Run(root, tests);

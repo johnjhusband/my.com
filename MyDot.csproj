@@ -13,6 +13,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="*.cs" />
+    <Compile Include="engine\copilot\*.cs" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <None Update="ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.AI.Foundry.Local" Version="2.2.1" />

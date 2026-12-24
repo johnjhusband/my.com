@@ -110,13 +110,19 @@ internal static class Program
             return VoiceRender(root, Path.GetFullPath(args[render + 1]), render + 2 < args.Length ? args[render + 2] : SampleText, render + 3 < args.Length ? args[render + 3] : null);
         if (Array.IndexOf(args, "--voice-samples") is var samples and >= 0 && samples + 1 < args.Length) return VoiceSamples(root, Path.GetFullPath(args[samples + 1]), samples + 2 < args.Length ? args[samples + 2] : SampleText);
         if (args.Contains("--speech-check")) return SpeechChecks.RunAsync(root, args).GetAwaiter().GetResult();
-        using var mutex = new Mutex(true, @"Local\myDot.Resident", out var created);
+        EditionInfo edition;
+        try { edition = Edition.Init(root, args); }
+        catch (InvalidOperationException e) { MessageBox.Show(e.Message, "myDot"); return 1; }
+        using var mutex = new Mutex(true, edition.Mutex, out var created);
         if (!created)
         {
             if (SingleInstanceActivation.ShowExistingAsync().GetAwaiter().GetResult()) return 0;
             MessageBox.Show("myDot is running but did not respond to the reopen request. Its taskbar button can also open the window.", "myDot");
             return 1;
         }
+        // A new edition that boots Private starts with the microphone closed; an existing user choice is never overwritten.
+        var listeningFile = Path.Combine(root, "data", "listening-settings.json");
+        if (edition.StartListeningPrivate && !File.Exists(listeningFile)) new ListeningSettings { Privacy = true }.Save(listeningFile);
         var staleAudio = Path.Combine(root, "data", "recording.wav");
         if (File.Exists(staleAudio)) File.Delete(staleAudio);
         ApplicationConfiguration.Initialize();

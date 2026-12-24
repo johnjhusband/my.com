@@ -10,6 +10,7 @@ export const LEGACY_CORTANA = Object.freeze({
   engine: "copilot",
   appName: "myDot",
   assistantName: "Cortana",
+  spokenName: "Court Anna",
   exeName: "myDot",
   dataRoot: "data",
   updateRoot: "data\\updates",
@@ -20,7 +21,7 @@ export const LEGACY_CORTANA = Object.freeze({
   startMenuName: "myDot",
   connectors: true,
   maxWorkers: 4,
-  startListeningPrivate: true,
+  startListeningPrivate: false,
   model: null
 });
 

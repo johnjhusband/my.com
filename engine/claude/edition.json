@@ -3,6 +3,7 @@
   "engine": "claude",
   "appName": "myDot",
   "assistantName": "Claude",
+  "spokenName": "Claude",
   "exeName": "myDot",
   "dataRoot": "data",
   "updateRoot": "data\\updates",

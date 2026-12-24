@@ -17,7 +17,7 @@ internal static class SherpaModel
     public const string Attribution = "Speech recognition model: NVIDIA Parakeet-TDT-0.6B-v2 (CC-BY-4.0, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), converted to ONNX int8 by the k2-fsa/sherpa-onnx project (Apache-2.0). Runtime: sherpa-onnx (Apache-2.0).";
 
     // Names spoken to wake the assistant; fed to the decoder as contextual-biasing hotwords.
-    public static readonly string[] Hotwords = ["Cortana", "Court Anna", "myDot"];
+    public static string[] Hotwords => Edition.Current.WakeNames;
 
     public static string SherpaDirectory(string root) => Path.Combine(root, "data", "speech", "sherpa");
     public static string ModelDirectory(string root) => Path.Combine(SherpaDirectory(root), FolderName);

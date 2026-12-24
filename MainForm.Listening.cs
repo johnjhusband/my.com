@@ -141,7 +141,7 @@ internal sealed partial class MainForm
         listenLabel.Text = requestOpen ? "● LISTENING - listening for the rest..." : info.State == ListenState.Listening && listening.FollowUpActive ? "● LISTENING - conversation" : style.Text;
         listenDetail.Text = info.State switch
         {
-            ListenState.Listening => $"Microphone OPEN, transcribed locally, logged encrypted. Say \"Cortana ...\". Private: {PrivacyShortcut}." + (speech.Ready ? "" : " Speech model still loading."),
+            ListenState.Listening => $"Microphone OPEN, transcribed locally, logged encrypted. Say \"{Edition.Current.AssistantName} ...\". Private: {PrivacyShortcut}." + (speech.Ready ? "" : " Speech model still loading."),
             ListenState.Private => $"Microphone CLOSED ({info.Detail}). Nothing is captured. Resume: {PrivacyShortcut}.",
             _ => info.Detail.Length > 0 ? $"Microphone CLOSED: {info.Detail}." : "Microphone CLOSED."
         };
@@ -243,7 +243,7 @@ internal sealed partial class MainForm
         {
             if (!Visible || WindowState == FormWindowState.Minimized) ShowWindow();
             using var dialog = new Form { Text = "myDot listening - recording notice", Width = 640, Height = 520, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = true };
-            var body = new Label { Text = ConsentText, Dock = DockStyle.Fill, Padding = new Padding(14), AutoSize = false };
+            var body = new Label { Text = Edition.ConsentWording(ConsentText), Dock = DockStyle.Fill, Padding = new Padding(14), AutoSize = false };
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 56, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
             var accept = new Button { Text = "I understand - start listening", AutoSize = true, DialogResult = DialogResult.OK, Tag = "primary" };
             var decline = new Button { Text = "Not now (listening stays off)", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -266,7 +266,7 @@ internal sealed partial class MainForm
         try
         {
             var outcome = await WakeDelivery.SubmitAsync(history, ready, message => runtime.SendAsync(message), text);
-            if (outcome == WakeDeliveryOutcome.QueuedNotReady) Append("Cortana", "I heard a request, but Copilot is not ready. It is queued and will be sent when Copilot is ready.");
+            if (outcome == WakeDeliveryOutcome.QueuedNotReady) Append(Edition.Current.AssistantName, $"I heard a request, but {Edition.Current.EngineLabel} is not ready. It is queued and will be sent when {Edition.Current.EngineLabel} is ready.");
         }
         catch (Exception e) { Append("Runtime", e.Message); }
     }
@@ -294,7 +294,7 @@ internal sealed partial class MainForm
         notice.Click += (_, _) =>
         {
             if (ConsentPromptNeeded(listening.Settings)) ShowConsentIfNeeded();
-            else MessageBox.Show(dialog, ConsentText, "myDot listening - recording notice");
+            else MessageBox.Show(dialog, Edition.ConsentWording(ConsentText), "myDot listening - recording notice");
         };
         var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.OK };
         var refresh = new System.Windows.Forms.Timer { Interval = 1000 };

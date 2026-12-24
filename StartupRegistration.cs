@@ -18,12 +18,14 @@ internal static class StartupRegistration
         }
         catch { return true; }
     }
+    // Cortana's command (and so its registry entry) is exactly the 0.15.7 string; another edition adds --edition and uses its own value name.
     public static string Command(string root) =>
-        $"\"{Path.Combine(root, "app", "myDot.exe")}\" --root \"{root}\" --startup";
+        $"\"{Path.Combine(root, "app", "myDot.exe")}\" --root \"{root}\" --startup" + (Edition.Current.IsDefault ? "" : $" --edition {Edition.Current.Id}");
+    private static string ValueName => Edition.Current.StartupRegistryValue;
     public static bool Registered(string root)
     {
         using var key = Registry.CurrentUser.OpenSubKey(Key);
-        return string.Equals(key?.GetValue("myDot") as string, Command(root), StringComparison.OrdinalIgnoreCase);
+        return string.Equals(key?.GetValue(ValueName) as string, Command(root), StringComparison.OrdinalIgnoreCase);
     }
     public static void Apply(string root, bool enabled)
     {
@@ -31,10 +33,10 @@ internal static class StartupRegistration
         if (enabled)
         {
             if (!File.Exists(Path.Combine(root, "app", "myDot.exe"))) throw new FileNotFoundException("Published myDot executable is missing.");
-            key.SetValue("myDot", Command(root), RegistryValueKind.String);
+            key.SetValue(ValueName, Command(root), RegistryValueKind.String);
             if (!Registered(root)) throw new IOException("Windows did not retain the myDot sign-in registration.");
         }
-        else if (Registered(root)) key.DeleteValue("myDot", throwOnMissingValue: false);
+        else if (Registered(root)) key.DeleteValue(ValueName, throwOnMissingValue: false);
         ConversationStore.Save(Path.Combine(root, "data", "startup-settings.json"), new { enabled });
     }
 }
