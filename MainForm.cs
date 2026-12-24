@@ -145,6 +145,7 @@ internal sealed partial class MainForm : Form
             Append("Runtime", text);
         });
         hotkey.Pressed += async () => await ToggleAsync();
+        InitControl();
         recorder.UnexpectedStop += error => OnUi(async () =>
         {
             await StopRecordingAsync(false);
@@ -264,6 +265,7 @@ internal sealed partial class MainForm : Form
         if (Edition.Current.Engine == "copilot") settingsMenu.Items.Add("Copilot sign-in account (pinned)...", null, async (_, _) => await ChangePinnedLoginAsync());
         settingsMenu.Items.Add("Retry speech setup", null, async (_, _) => await PrepareSpeechAsync());
         settingsMenu.Items.Add("Voice settings (voice, speed, volume, test)...", null, (_, _) => ShowVoiceSettings());
+        settingsMenu.Items.Add("Computer control (off by default)...", null, (_, _) => ShowControlSettings());
         settingsMenu.Items.Add(new ToolStripSeparator());
         var startup = new ToolStripMenuItem("Open myDot at Windows sign-in") { Checked = StartupRegistration.Preferred(root) };
         startup.Click += (_, _) =>
@@ -898,6 +900,9 @@ internal sealed partial class MainForm : Form
                 RebuildTaskList();
                 break;
             case "voice-request": HandleVoiceRequest(message); break;
+            case "control-state": HandleControlState(message); break;
+            case "control-activity": HandleControlActivity(message); break;
+            case "control-request": HandleControlRequest(message); break;
             case "listening-request": HandleListeningRequest(message); break;
             case "isolation": Append("Supervisor", "Verified: seventeen coordination tools only (dispatch, status, cancel, harnesses, delegated updates, message_worker, set_worker_title, read-only read_file/list_directory, the app's own voice controls list_voices/set_voice/speak_sample, and listening_status/read/pause/resume/delete). No execution tools."); break;
             case "supervisor-state":
@@ -1535,7 +1540,7 @@ internal sealed partial class MainForm : Form
         e.Cancel = true;
         exiting = true;
         health.Stop(); recordingLimit.Stop(); gainMonitor.Stop();
-        hotkey.Dispose(); stopHotkey.Dispose(); privacyHotkey.Dispose();
+        hotkey.Dispose(); stopHotkey.Dispose(); privacyHotkey.Dispose(); killHotkey.Dispose();
         lifetime.Cancel();
         voice.Shutdown();
         recorder.Dispose();

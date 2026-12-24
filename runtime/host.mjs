@@ -22,6 +22,25 @@ const data = join(root, "data");
 const edition = loadEdition(root);
 const engine = await loadEngine(edition.engine, { root, data });
 const harnessId = engine.manifest.harnessId;
+// Local computer control (B1) is loaded only when the user has turned it on; otherwise no control code or tool exists at all.
+let computerControl = null;
+let CONTROL_PROMPT = "";
+{
+  const settingsFile = join(data, "control-settings.json");
+  let enabled = false;
+  try { enabled = existsSync(settingsFile) && JSON.parse(readFileSync(settingsFile, "utf8"))?.enabled === true; } catch { enabled = false; }
+  if (enabled) {
+    const controller = await import("./control/controller.mjs");
+    const { EdgeBrowser } = await import("./control/cdp.mjs");
+    const { uiaBackend } = await import("./control/uia.mjs");
+    CONTROL_PROMPT = controller.CONTROL_PROMPT;
+    computerControl = controller.createController({
+      data, emit: message => process.stdout.write(JSON.stringify(message) + "\n"),
+      confirm: text => appCall("confirm", { text }, "control", 120000).then(answer => answer === true, () => false),
+      browser: new EdgeBrowser({ dataDir: join(data, "control") }), uia: uiaBackend()
+    });
+  }
+}
 const harnesses = harnessList(engine.manifest);
 const contractPath = engine.startupContractPath(root, homedir());
 const contract = new ContractProgress();
@@ -73,12 +92,12 @@ const status = text => emit({ type: "status", text });
 
 // The app owns the voice and the encrypted listening logs; supervisor tools for them ask it and wait for its answer.
 const voiceCalls = new Map();
-function appCall(action, args = {}, kind = "voice") {
+function appCall(action, args = {}, kind = "voice", timeoutMs = 20000) {
   if (closing) throw new Error("Shutting down.");
   const id = randomUUID();
   const started = Date.now();
   return new Promise((resolveCall, rejectCall) => {
-    const timer = setTimeout(() => { voiceCalls.delete(id); rejectCall(new Error("The app did not answer the request.")); }, 20000);
+    const timer = setTimeout(() => { voiceCalls.delete(id); rejectCall(new Error("The app did not answer the request.")); }, timeoutMs);
     voiceCalls.set(id, { resolveCall, rejectCall, timer, started, kind, action });
     emit({ type: `${kind}-request`, id, action, args });
   });
@@ -255,10 +274,11 @@ async function getSupervisor() {
       () => listeningCall("resume", {})),
     tool("listening_delete", "Permanently delete encrypted listening logs: scope \"today\" or \"all\". Irreversible: first ask the user to confirm in plain words, then pass confirm true.",
       { scope: { type: "string", enum: ["today", "all"] }, confirm: { type: "boolean" } }, ["scope", "confirm"],
-      ({ scope, confirm }) => confirm === true ? listeningCall("delete", { scope }) : ({ ok: false, error: { code: "not-confirmed", message: "Ask the user to confirm the deletion, then call again with confirm true." } }))
+      ({ scope, confirm }) => confirm === true ? listeningCall("delete", { scope }) : ({ ok: false, error: { code: "not-confirmed", message: "Ask the user to confirm the deletion, then call again with confirm true." } })),
+    ...(computerControl ? computerControl.tools : [])
   ];
   const spec = {
-    ...coordinatorSpec(tools, project, () => loadWorkerSettings(data).allowAll, root, engine.promptParts),
+    ...coordinatorSpec(tools, project, () => loadWorkerSettings(data).allowAll, root, engine.promptParts, undefined, computerControl ? computerControl.names : []),
     id: undefined,
     cwd: root,
     onEvent: event => {
@@ -274,6 +294,7 @@ async function getSupervisor() {
       if (event.type === "error") emit({ type: "error", text: event.message });
     }
   };
+  if (computerControl) spec.system = { ...spec.system, text: spec.system.text + CONTROL_PROMPT };
   if (continuity.state.supervisorId && engine.transcripts.sessionEvents(data, continuity.state.supervisorId).length) {
     supervisor = await engine.resumeSession(continuity.state.supervisorId, spec);
   } else {
@@ -700,6 +721,7 @@ async function shutdown() {
   }
   await Promise.allSettled([...active.values()].map(control => control.session?.abort()));
   if (supervisorActive) await supervisor?.abort().catch(() => {});
+  await computerControl?.shutdown();
   await engine.stop();
   process.exit(0);
 }
@@ -739,6 +761,11 @@ input.on("line", line => {
         if (command.error) call.rejectCall(new Error(String(command.error))); else call.resolveCall(command.result);
         break;
       }
+      case "control-grant": case "control-revoke": case "control-kill": case "control-state":
+        if (computerControl) computerControl.handleCommand(command);
+        else if (command.type === "control-state") emit({ type: "control-state", enabled: false, killed: false, grants: [] });
+        else throw new Error("Computer control is turned off (Settings > Computer control).");
+        break;
       case "shutdown": await shutdown(); break;
       default: throw new Error("Unknown command.");
     }
@@ -758,6 +785,7 @@ try {
   if (!started.ok) throw new Error(started.message);
   await getSupervisor();
   emit({ type: "ready", tasks: ledger.tasks, harnesses, sessionId: supervisor.id });
+  if (computerControl) computerControl.publish(); else emit({ type: "control-state", enabled: false, killed: false, grants: [] });
   for (const task of ledger.tasks) emit({ type: "activity-history", id: task.id, entries: activityLog.recent(task, 100) });
   startSupervisorContract();
   for (const request of continuity.pending()) if (request.kind !== "startup") notify(request.text, request.id, request.kind);

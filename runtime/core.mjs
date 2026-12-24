@@ -165,9 +165,10 @@ export function allowAllDecision(request, allowAll) {
 
 // Engine-neutral supervisor session spec: only the fixed coordination tools, no built-in tools, no ambient config.
 // The engine adapter turns this into its SDK's lock-down options.
-export function coordinatorSpec(tools, project = "", allowAll = () => false, root = "", parts = COPILOT_PROMPT_PARTS, home = homedir()) {
+export function coordinatorSpec(tools, project = "", allowAll = () => false, root = "", parts = COPILOT_PROMPT_PARTS, home = homedir(), extraTools = []) {
   const names = tools.map(t => t.name);
-  if (names.length !== COORDINATOR_TOOLS.length || COORDINATOR_TOOLS.some(n => !names.includes(n)))
+  const allowed = [...COORDINATOR_TOOLS, ...extraTools];
+  if (names.length !== allowed.length || allowed.some(n => !names.includes(n)))
     throw new Error("Coordinator tools must match the fixed coordination allowlist.");
   return {
     tools,

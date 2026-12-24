@@ -39,5 +39,16 @@ Each edition has its own root with its own `data/` (conversation, settings, list
 ## Adding an engine
 
 1. Create `engine/<name>/index.mjs` implementing the contract, plus `edition.json` and its prompts.
-2. Add it to `engine/load.mjs`; give it a test using the fake or a scripted SDK.
+2. Engines load by folder name (`engine/load.mjs`); give it a test using the fake or a scripted SDK.
 3. Do not touch another engine's folder. Shared changes are coordinated (see `CONTRIBUTING.md`).
+
+## Computer control (backlog B1, off by default)
+
+Code is in `runtime/control/` and is only loaded when `data/control-settings.json` contains `{"enabled": true}` (Settings > Computer control, then Restart runtime). Off, the host registers no control tool and behaves exactly like 0.15.7.
+
+- **Consent:** the user alone grants scopes (a site host or a named app, `read` or `act`, 15 minutes by default, 240 at most), in memory only. No model tool can grant. Kill switch: Ctrl+Alt+K or the KILL button drops every grant, closes the browser and discards in-flight results.
+- **Visible:** every action and refusal is shown live in the dialog and logged to `data/control/activity.jsonl`. Typed text is never logged, only its length.
+- **Limits:** no screen capture, no credential entry (password, one-time-code and card fields, and whole sign-in forms, are refused), and irreversible-looking actions (send, buy, delete, install...) need a fresh Yes in an app dialog whose default is No. Shells and password managers cannot be granted. Only the app speaks.
+- **Browser:** raw Chrome DevTools Protocol to a dedicated Edge started with a throw-away profile, a loopback-only random debug port and an allow-list of four methods (navigate, evaluate, enable, bring to front). Chosen over Playwright because it adds no dependency or browser download, never sees the user's own profile or cookies, and makes screenshots and cookies structurally unreachable. https only (http on loopback for tests). A navigation that leaves the granted host resets the page.
+- **Apps:** Windows UI Automation through `uia.ps1` (patterns only, one process's main window, password elements refused).
+- **Tests:** `tests/control.test.mjs` uses fakes plus a real Edge against a local test page (skipped if Edge is absent).

@@ -36,6 +36,8 @@ export async function stageRelease(root, progress, { signal, taskId } = {}) {
       throw new Error(`Version ${version} was rolled back earlier and is blocked. Increase the version number before staging again.`);
     for (const file of readdirSync(join(root, "runtime")).filter(f => f.endsWith(".mjs")))
       await run(process.execPath, ["--check", join("runtime", file)], `Checking ${file}`);
+    for (const file of readdirSync(join(root, "runtime", "control")).filter(f => f.endsWith(".mjs")))
+      await run(process.execPath, ["--check", join("runtime", "control", file)], `Checking control/${file}`);
     const tests = readdirSync(join(root, "tests")).filter(f => f.endsWith(".test.mjs")).map(f => join("tests", f));
     await run(process.execPath, ["--test", ...tests], "Running coordinator tests");
     await run(sdk, ["restore", "MyDot.csproj", "--source", "https://www.nuget.org/api/v2/", "--ignore-failed-sources", "--nologo", "--verbosity", "minimal"], "Restoring cached build dependencies");
