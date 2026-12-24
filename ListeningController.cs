@@ -138,6 +138,8 @@ internal sealed class ListeningController : IDisposable
     // True while a wake request is open and the rest of the sentence is still being collected.
     public bool RequestOpen { get { lock (sync) return state == ListenState.Listening && pendingText != null; } }
 
+    internal static readonly TimeSpan VadHoldLimit = TimeSpan.FromSeconds(6);
+
     private TimeSpan EndPause => TimeSpan.FromSeconds(Math.Clamp(settings.RequestEndSeconds, 0, 30));
 
     private void CancelPendingLocked() { pendingText = null; pendingReason = ""; }
@@ -159,7 +161,10 @@ internal sealed class ListeningController : IDisposable
             if (seenTicks > 0)
             {
                 var seen = new DateTimeOffset(new DateTime(seenTicks, DateTimeKind.Utc), TimeSpan.Zero) - EnergyVad.Hangover;
-                if (seen > activity) activity = seen;
+                // Raw VAD energy (a TV, a fan, room talk) may defer the request only briefly past the last transcribed speech;
+                // otherwise continuous noise held it open until privacy or the 60 s cap dropped it undelivered.
+                var limit = activity + VadHoldLimit;
+                if (seen > activity) activity = seen < limit ? seen : limit;
             }
             bool idle;
             lock (queue) idle = queue.Count == 0 && busy == 0;

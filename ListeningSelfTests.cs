@@ -117,6 +117,22 @@ internal static class ListeningSelfTests
             Expect(rig.Wakes.Count == 1 && submittedAt >= TimeSpan.FromSeconds(60) && submittedAt <= TimeSpan.FromSeconds(64), "The 60 s total limit did not submit: " + submittedAt);
         }
 
+        // 2026-12-24 14:44: continuous room noise kept the VAD "in speech", so a matched request never became due and
+        // privacy later dropped it. Energy may only defer delivery briefly past the last transcribed segment.
+        using (var rig = new Rig(s => s.RequestEndSeconds = 2.5))
+        {
+            rig.Tick();
+            rig.Controller.CompleteForTest(Seg(), "Cortana, what time is it");
+            for (var i = 0; i < 14 && rig.Wakes.Count == 0; i++)
+            {
+                rig.Now = rig.Now.AddSeconds(1);
+                rig.Last.Fake.Push(Pcm(Voice(1, 0.25, 40 + i)));
+                rig.Controller.Reconcile(true);
+            }
+            Expect(rig.Wakes.SequenceEqual(new[] { "what time is it" }), "Continuous noise held a matched wake request undelivered: " + string.Join("|", rig.Wakes));
+            Expect(System.Text.Json.JsonSerializer.Serialize(rig.Controller.StatusObject()).Contains("\"wakeRequests\":1"), "The wake counter was not updated on delivery.");
+        }
+
         // Privacy, lock, pause and dictation cancel an open request; nothing is submitted.
         foreach (var cancel in new Action<Rig>[]
         {
