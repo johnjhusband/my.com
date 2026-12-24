@@ -269,6 +269,10 @@ internal static class SelfTests
             KokoroText.Normalize(cell, real, realExtra);
             Expect(realExtra.ContainsKey("dna") && realExtra["dna"].Split(' ').Length >= 3, "real lexicon: DNA not given a pronunciation");
         }
+        var quoted = VoiceText.Clean("Test four found a bug. The numbered list was spoken, but \"DNA\" was skipped. He said “hello there” and ‘maybe’ then 'ok', but don't drop it's or the dogs' bones.");
+        Expect(quoted.Contains("but DNA was skipped.") && quoted.Contains("He said hello there and maybe then ok,") && quoted.Contains("don't drop it's or the dogs bones.") && !quoted.Any(c => "\"“”‘".Contains(c)), $"quoted text not spoken plainly: {quoted}");
+        var quotedKokoro = KokoroText.Normalize(quoted, letters, new Dictionary<string, string>());
+        Expect(!quotedKokoro.Contains('"') && quotedKokoro.Contains("DNA") && quotedKokoro.Contains("don't"), $"Kokoro text still has quote marks: {quotedKokoro}");
         var kokoroArgs = KokoroCatalog.Arguments("r", new KokoroVoice("kokoro:af_heart", "Heart", "en-US", false, 3, false), 0.5, "o.wav", "Hello.", null);
         Expect(kokoroArgs.Contains("--sid=3") && kokoroArgs.Contains("--kokoro-length-scale=2") && kokoroArgs[^1] == "Hello.", "Kokoro arguments wrong");
 
@@ -284,6 +288,10 @@ internal static class SelfTests
             Task.Run(() => live.RenderKokoroAsync(live.KokoroVoices()[0], "DNA. DNA. DNA. DNA.", 1.0, acronymWav, CancellationToken.None)).GetAwaiter().GetResult();
             using (var reader = new NAudio.Wave.AudioFileReader(acronymWav)) Expect(reader.TotalTime.TotalSeconds > 1.5, $"Kokoro dropped the acronym DNA ({reader.TotalTime.TotalSeconds:0.0}s)");
             File.Delete(acronymWav);
+            var quotedWav = Path.Combine(Path.GetTempPath(), "myDot-selftest-quoted.wav");
+            Task.Run(() => live.RenderKokoroAsync(live.KokoroVoices()[0], VoiceText.Clean("\"DNA\". “DNA”. \"DNA\". ‘DNA’."), 1.0, quotedWav, CancellationToken.None)).GetAwaiter().GetResult();
+            using (var reader = new NAudio.Wave.AudioFileReader(quotedWav)) Expect(reader.TotalTime.TotalSeconds > 1.5, $"Kokoro dropped quoted words ({reader.TotalTime.TotalSeconds:0.0}s)");
+            File.Delete(quotedWav);
         }
         // Real neural stop latency (silent output) when the installed engine is present.
         if (live.PiperVoices().Count > 0 || live.KokoroVoices().Count > 0)

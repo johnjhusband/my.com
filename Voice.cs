@@ -206,6 +206,9 @@ internal static class VoiceText
         line = UnixPath.Replace(line, m => PathPhrase(m.Value));
         line = Tag.Replace(line, "");
         line = line.Replace("`", "");
+        // Quote marks are not read aloud, and a quote glued to a word can make an engine drop the quoted word.
+        line = Regex.Replace(line, @"[""“”„«»]", "");
+        line = Regex.Replace(line, @"(?<!\w)['‘’]|['‘’](?!\w)", "");
         line = Emphasis.Replace(line, "");
         line = Version.Replace(line, "version $1");
         line = Regex.Replace(line, @"(?<=\d)\s?%", " percent");
@@ -489,6 +492,8 @@ internal sealed class KokoroText : IDisposable
     internal static string Normalize(string text, IReadOnlyDictionary<string, string> lexicon, IDictionary<string, string> extra)
     {
         text = text.Replace('’', '\'').Replace('‘', '\'').Replace('“', '"').Replace('”', '"').Replace('—', ',').Replace('–', ' ');
+        text = Regex.Replace(text, @"[""«»„]", " ");
+        text = Regex.Replace(text, @"(?<!\w)'|'(?!\w)", " ");
         text = Regex.Replace(text, @"(?<=[a-z])(?=[A-Z])", " ");
         text = text.Replace("%", " percent").Replace("&", " and ");
         text = Regex.Replace(text, @"\d[\d,]*(?:\.\d+)*", m => " " + NumberWords(m.Value) + " ");
