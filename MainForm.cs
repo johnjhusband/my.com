@@ -435,6 +435,10 @@ internal sealed partial class MainForm : Form
     private readonly List<int> renderedStarts = new();
     private int renderedFrom = -1, renderedVisible, renderedHidden;
     private bool renderedHide;
+    // Text offset where an incremental render re-draws from. common == starts.Count when every rendered item is unchanged
+    // (a repeat render or a pure append); indexing starts[common] then crashed startup in 0.15.4 and 0.15.6.
+    internal static int IncrementalCut(IReadOnlyList<int> starts, int common, int textLength) =>
+        common >= 0 && common < starts.Count ? Math.Min(starts[common], textLength) : textLength;
     private void RenderHistory(bool jumpToLatest = false)
     {
         using var _ = Telemetry.Op("render-conversation");
@@ -475,9 +479,13 @@ internal sealed partial class MainForm : Form
             {
                 if (incremental)
                 {
-                    var cut = renderedStarts[common];
-                    conversation.Select(cut, conversation.TextLength - cut);
-                    conversation.SelectedText = "";
+                    // common == renderedStarts.Count when nothing on screen changed (only items appended, or a repeat render).
+                    var cut = IncrementalCut(renderedStarts, common, conversation.TextLength);
+                    if (cut < conversation.TextLength)
+                    {
+                        conversation.Select(cut, conversation.TextLength - cut);
+                        conversation.SelectedText = "";
+                    }
                     toggleRanges.RemoveAll(r => r.Start >= cut);
                     if (latestStart >= cut) latestStart = -1;
                     renderedItems.RemoveRange(common, renderedItems.Count - common);

@@ -336,6 +336,12 @@ internal static class SelfTests
     // An appended message must leave every earlier rendered item equal so the form only redraws the tail.
     private static void CheckIncrementalView(List<string> tests)
     {
+        // Regression for the 0.15.4/0.15.6 startup crash: an unchanged repeat render has common == starts.Count.
+        var starts = new List<int> { 0, 10, 25 };
+        if (MainForm.IncrementalCut(starts, 3, 40) != 40 || MainForm.IncrementalCut(starts, 1, 40) != 10 ||
+            MainForm.IncrementalCut(starts, 0, 40) != 0 || MainForm.IncrementalCut(new List<int>(), 0, 0) != 0 ||
+            MainForm.IncrementalCut(starts, 2, 20) != 20)
+            throw new Exception("Incremental render cut offset is wrong (crashed startup when nothing had changed).");
         var t0 = DateTimeOffset.Parse("2026-12-23T10:00:00-05:00");
         var entries = new List<ConversationEntry>();
         for (var i = 0; i < 200; i++)
