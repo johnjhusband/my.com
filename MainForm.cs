@@ -1402,18 +1402,19 @@ internal sealed partial class MainForm : Form
         new()
         {
             Enabled = enabled ?? s.Enabled, VoiceId = s.VoiceId, Speed = s.Speed, Volume = s.Volume,
-            StopModifiers = s.StopModifiers, StopKey = s.StopKey, StopShortcut = s.StopShortcut, Version = s.Version, AllowOnline = s.AllowOnline, GreetAtStartup = s.GreetAtStartup
+            StopModifiers = s.StopModifiers, StopKey = s.StopKey, StopShortcut = s.StopShortcut, Version = s.Version, AllowOnline = s.AllowOnline, GreetAtStartup = s.GreetAtStartup, FavorCompleteness = s.FavorCompleteness
         };
 
     private void ShowVoiceSettings()
     {
         var voices = voice.Voices();
         using var dialog = new Form { Text = "myDot voice", Width = 600, Height = 470, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
-        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 8, Padding = new Padding(14) };
+        var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 9, Padding = new Padding(14) };
         table.ColumnStyles.Add(new(SizeType.Absolute, 90)); table.ColumnStyles.Add(new(SizeType.Percent, 100));
         var enabled = new CheckBox { Text = "Speak supervisor replies aloud", Checked = voice.Settings.Enabled, AutoSize = true };
         var online = new CheckBox { Text = "Allow online voices (sends spoken reply text to Microsoft; off = local voices only)", Checked = voice.Settings.AllowOnline, AutoSize = true };
         var greet = new CheckBox { Text = "Speak a greeting at startup", Checked = voice.Settings.GreetAtStartup, AutoSize = true };
+        var complete = new CheckBox { Text = "Favor completeness over speed (waits longer for slow voices instead of falling back)", Checked = voice.Settings.FavorCompleteness, AutoSize = true };
         var choices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Voice" };
         foreach (var v in voices) choices.Items.Add(v);
         choices.DisplayMember = nameof(VoiceChoice.Name);
@@ -1424,7 +1425,7 @@ internal sealed partial class MainForm : Form
         VoiceSettings Candidate()
         {
             var c = Clone(voice.Settings);
-            c.Enabled = enabled.Checked; c.AllowOnline = online.Checked; c.GreetAtStartup = greet.Checked; c.VoiceId = (choices.SelectedItem as VoiceChoice)?.Id;
+            c.Enabled = enabled.Checked; c.AllowOnline = online.Checked; c.GreetAtStartup = greet.Checked; c.FavorCompleteness = complete.Checked; c.VoiceId = (choices.SelectedItem as VoiceChoice)?.Id;
             c.Speed = speed.Value / 100.0; c.Volume = volume.Value / 100.0;
             return c;
         }
@@ -1443,6 +1444,7 @@ internal sealed partial class MainForm : Form
         table.Controls.Add(online, 0, 1); table.SetColumnSpan(online, 2);
         table.Controls.Add(new Label { Text = "Voice", AutoSize = true, Margin = new Padding(0, 8, 0, 0) }, 0, 3); table.Controls.Add(choices, 1, 3);
         table.Controls.Add(greet, 0, 2); table.SetColumnSpan(greet, 2);
+        table.Controls.Add(complete, 0, 8); table.SetColumnSpan(complete, 2);
         table.Controls.Add(new Label { Text = "Speed", AutoSize = true, Margin = new Padding(0, 8, 0, 0) }, 0, 4); table.Controls.Add(speed, 1, 4);
         table.Controls.Add(new Label { Text = "Volume", AutoSize = true, Margin = new Padding(0, 8, 0, 0) }, 0, 5); table.Controls.Add(volume, 1, 5);
         table.Controls.Add(note, 0, 6); table.SetColumnSpan(note, 2);

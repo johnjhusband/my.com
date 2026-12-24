@@ -9,6 +9,40 @@ namespace MyDot;
 
 internal sealed record VoiceChoice(string Id, string Name, string Language, bool Male);
 
+internal static class VoiceTimeouts
+{
+    public static volatile bool Favor = true;
+    public static TimeSpan Of(double seconds) => TimeSpan.FromSeconds(seconds * (Favor ? 3 : 1));
+}
+
+// Per-chunk counts only (never the spoken text): words in, audio seconds out, words the lexicon had to derive or could not speak.
+internal static class VoiceTrace
+{
+    public static string? Root;
+    private static readonly object Gate = new();
+
+    // Normal speech runs about 2-4 words per second; far fewer suggests dropped words.
+    internal static bool Suspicious(int words, double seconds) => words >= 4 && seconds > 0 && words / seconds > 6.5;
+
+    public static void Chunk(string engine, int words, double audioSeconds, int derived, int unresolved)
+    {
+        var root = Root; if (root == null) return;
+        try
+        {
+            var path = Path.Combine(root, "data", "voice-trace.jsonl");
+            var line = JsonSerializer.Serialize(new { at = DateTime.UtcNow, engine, words, audioSeconds = Math.Round(audioSeconds, 2), derived, unresolved, suspicious = Suspicious(words, audioSeconds) || unresolved > 0 });
+            lock (Gate)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.AppendAllText(path, line + Environment.NewLine);
+                var info = new FileInfo(path);
+                if (info.Length > 300_000) File.WriteAllLines(path, File.ReadLines(path).TakeLast(500));
+            }
+        }
+        catch (Exception) { /* diagnostics only */ }
+    }
+}
+
 internal sealed class VoiceSettings
 {
     public bool Enabled { get; set; } = true;
@@ -23,6 +57,8 @@ internal sealed class VoiceSettings
     public bool AllowOnline { get; set; }
     // Speak the greeting once at each real app start (default ON); allowed even when spoken replies are off.
     public bool GreetAtStartup { get; set; } = true;
+    // Favor completeness over latency: synthesis timeouts are tripled so a slow machine finishes a chunk instead of falling back.
+    public bool FavorCompleteness { get; set; } = true;
     // Files written before version 2 may pin a robotic Windows voice chosen by default; they re-pick the best voice once.
     public int Version { get; set; }
     public const int CurrentVersion = 3;
@@ -454,6 +490,9 @@ internal sealed class KokoroText : IDisposable
 {
     public string Text { get; }
     public string? LexiconFile { get; }
+    // Words the lexicon lacked: how many got a derived pronunciation, and which (if any) could not be spoken at all.
+    public int DerivedWords { get; private init; }
+    public IReadOnlyList<string> Unresolved { get; private init; } = Array.Empty<string>();
     private KokoroText(string text, string? file) { Text = text; LexiconFile = file; }
     public void Dispose() { if (LexiconFile != null) try { File.Delete(LexiconFile); } catch (IOException) { /* temp file */ } }
 
@@ -466,11 +505,12 @@ internal sealed class KokoroText : IDisposable
     {
         var lexicon = LoadLexicon(KokoroCatalog.Lexicon(root, voice.British));
         var extra = new Dictionary<string, string>();
-        var prepared = Normalize(text, lexicon, extra);
-        if (extra.Count == 0) return new KokoroText(prepared, null);
+        var unresolved = new List<string>();
+        var prepared = Normalize(text, lexicon, extra, unresolved);
+        if (extra.Count == 0) return new KokoroText(prepared, null) { Unresolved = unresolved };
         var file = Path.Combine(Path.GetTempPath(), $"myDot-lex-{Guid.NewGuid():N}.txt");
         File.WriteAllLines(file, extra.Select(kv => $"{kv.Key} {kv.Value}"));
-        return new KokoroText(prepared, file);
+        return new KokoroText(prepared, file) { DerivedWords = extra.Count, Unresolved = unresolved };
     }
 
     private static Dictionary<string, string> LoadLexicon(string path)
@@ -489,7 +529,7 @@ internal sealed class KokoroText : IDisposable
     }
 
     // Pure and testable: lexicon is word -> phonemes; unknown inflections are added to extra using their base word.
-    internal static string Normalize(string text, IReadOnlyDictionary<string, string> lexicon, IDictionary<string, string> extra)
+    internal static string Normalize(string text, IReadOnlyDictionary<string, string> lexicon, IDictionary<string, string> extra, ICollection<string>? unresolved = null)
     {
         text = text.Replace('’', '\'').Replace('‘', '\'').Replace('“', '"').Replace('”', '"').Replace('—', ',').Replace('–', ' ');
         text = Regex.Replace(text, @"[""«»„]", " ");
@@ -503,8 +543,8 @@ internal sealed class KokoroText : IDisposable
             var acronym = Acronym(m.Value, lexicon);
             if (acronym != null) { extra[word] = acronym; return m.Value; }
             if (lexicon.ContainsKey(word) || extra.ContainsKey(word)) return m.Value;
-            var inflected = Inflect(word, lexicon);
-            if (inflected != null) extra[word] = inflected;
+            var inflected = Inflect(word, lexicon) ?? Derive(word, lexicon);
+            if (inflected != null) extra[word] = inflected; else unresolved?.Add(word);
             return m.Value;
         });
         return Regex.Replace(text, @"\s+", " ").Trim();
@@ -552,6 +592,49 @@ internal sealed class KokoroText : IDisposable
             return phonemes + " " + (last is "p" or "t" or "k" or "f" or "θ" ? "s" : "z");
         }
         return null;
+    }
+
+    private static readonly (string Suffix, string Phonemes)[] PlainSuffixes =
+    {
+        ("ness", "n ə s"), ("ment", "m ə n t"), ("less", "l ə s"), ("ful", "f ə l"), ("able", "ə b ə l"), ("est", "ɪ s t"), ("ish", "ɪ ʃ"),
+    };
+    private static readonly (string Prefix, string Phonemes)[] Prefixes =
+    {
+        ("under", "ˌ ʌ n d ɚ"), ("over", "ˌ O v ɚ"), ("non", "n ɑ n"), ("pre", "p ɹ i"), ("dis", "d ɪ s"), ("mis", "m ɪ s"), ("un", "ʌ n"), ("re", "ɹ i"),
+    };
+
+    // Kokoro drops any word its lexicon lacks, so inflections, prefixes, compounds and finally letter-by-letter spelling are
+    // derived from known words ("quoted" was silently skipped this way). Returns null only when nothing can be built.
+    internal static string? Derive(string word, IReadOnlyDictionary<string, string> lexicon)
+    {
+        string? Known(string w) => w.Length >= 2 && lexicon.TryGetValue(w, out var p) ? p : null;
+        static string? Final(string p) => p.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        static string? Dup(string stem) => stem.Length > 2 && stem[^1] == stem[^2] ? stem[..^1] : null;
+        string? Stem(string stem) => Regex.IsMatch(stem, @"[^aeiou][aeiou][^aeiouwxy]$")
+            ? Known(stem + "e") ?? Known(stem) ?? (Dup(stem) is { } d1 ? Known(d1) : null)
+            : Known(stem) ?? Known(stem + "e") ?? (Dup(stem) is { } d2 ? Known(d2) : null);
+
+        if (word.EndsWith("ied") && word.Length > 4 && Known(word[..^3] + "y") is { } y) return y + " d";
+        if (word.EndsWith("ed") && word.Length > 3 && Stem(word[..^2]) is { } ed)
+            return ed + " " + (Final(ed) is "t" or "d" ? "ɪ d" : Final(ed) is "p" or "k" or "f" or "s" or "ʃ" or "ʧ" or "θ" ? "t" : "d");
+        if (word.EndsWith("ing") && word.Length > 4 && Stem(word[..^3]) is { } ing) return ing + " ɪ ŋ";
+        if (word.EndsWith("ily") && word.Length > 4 && Known(word[..^3] + "y") is { } ily) return ily + " l i";
+        if (word.EndsWith("ly") && word.Length > 3 && Stem(word[..^2]) is { } ly) return ly + " l i";
+        foreach (var (suffix, plural) in new[] { ("ers", " z"), ("er", "") })
+            if (word.EndsWith(suffix) && word.Length > suffix.Length + 2 && Stem(word[..^suffix.Length]) is { } er) return er + " ə ɹ" + plural;
+        foreach (var (suffix, add) in PlainSuffixes)
+            if (word.EndsWith(suffix) && word.Length > suffix.Length + 2 && Stem(word[..^suffix.Length]) is { } s) return s + " " + add;
+        foreach (var (prefix, add) in Prefixes)
+            if (word.StartsWith(prefix) && word.Length > prefix.Length + 2 && Known(word[prefix.Length..]) is { } rest) return add + " " + rest;
+        for (var i = 3; i <= word.Length - 3; i++)
+            if (Known(word[..i]) is { } head && Known(word[i..]) is { } tail) return head + " " + tail;
+        var letters = new List<string>();
+        foreach (var c in word.Where(char.IsLetter))
+        {
+            if (!lexicon.TryGetValue(char.ToLowerInvariant(c).ToString(), out var letter)) return null;
+            letters.Add(letter);
+        }
+        return letters.Count > 0 ? string.Join(" ", letters) : null;
     }
 
     internal static string NumberWords(string number)
@@ -690,7 +773,7 @@ internal sealed class VoiceEngine : IDisposable
         using var process = Process.Start(info) ?? throw new InvalidOperationException("The Edge voice helper could not start.");
         using var registration = token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
         using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
-        watchdog.CancelAfter(TimeSpan.FromSeconds(75));
+        watchdog.CancelAfter(VoiceTimeouts.Of(75));
         using var kill = watchdog.Token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
         var errors = process.StandardError.ReadToEndAsync();
         _ = process.StandardOutput.ReadToEndAsync();
@@ -728,7 +811,7 @@ internal sealed class VoiceEngine : IDisposable
             if (!interactive) throw new InvalidOperationException("Chatterbox is still warming up (about 45 seconds the first time after it is chosen)");
             await server.WaitReadyAsync(TimeSpan.FromSeconds(180), token);
         }
-        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, TimeSpan.FromSeconds(60), token))
+        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, VoiceTimeouts.Of(60), token))
         {
             try
             {
@@ -748,7 +831,7 @@ internal sealed class VoiceEngine : IDisposable
         var clock = Stopwatch.StartNew();
         var result = new List<(double, double)>();
         var index = 0;
-        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, TimeSpan.FromSeconds(90), token))
+        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, VoiceTimeouts.Of(90), token))
         {
             using var reader = new WaveFileReader(path);
             var seconds = reader.TotalTime.TotalSeconds; reader.Dispose();
@@ -768,6 +851,7 @@ internal sealed class VoiceEngine : IDisposable
         _ = process.StandardOutput.ReadToEndAsync(token);
         await process.WaitForExitAsync(token);
         if (process.ExitCode != 0 || !File.Exists(wavPath)) throw new InvalidOperationException($"Kokoro failed: {Tail(await errors)}");
+        TraceKokoro(extra.Text, wavPath, extra);
     }
 
     private Process StartKokoro(KokoroVoice voice, double speed, string wavPath, string text, string? extraLexicon)
@@ -797,13 +881,23 @@ internal sealed class VoiceEngine : IDisposable
         try
         {
             using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
-            watchdog.CancelAfter(TimeSpan.FromSeconds(90));
+            watchdog.CancelAfter(VoiceTimeouts.Of(90));
             try { await RenderKokoroAsync(voice, text, settings.Speed, wav, watchdog.Token); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("Kokoro took too long."); }
             token.ThrowIfCancellationRequested();
             return wav;
         }
         catch { DeleteQuietly(wav); throw; }
+    }
+
+    private static void TraceKokoro(string text, string wav, KokoroText prepared)
+    {
+        try
+        {
+            using var reader = new WaveFileReader(wav);
+            VoiceTrace.Chunk("kokoro", Regex.Matches(text, @"[\p{L}\d]+").Count, reader.TotalTime.TotalSeconds, prepared.DerivedWords, prepared.Unresolved.Count);
+        }
+        catch (Exception) { /* diagnostics only */ }
     }
 
     private static async Task PlayWavAsync(string wav, VoiceSettings settings, CancellationToken token)
@@ -844,10 +938,17 @@ internal sealed class VoiceEngine : IDisposable
         var finished = new TaskCompletionSource();
         output.PlaybackStopped += (_, e) => { if (e.Exception != null) finished.TrySetException(e.Exception); else finished.TrySetResult(); };
         using var registration = token.Register(() => { try { output.Stop(); } catch (Exception) { /* already stopped */ } finished.TrySetCanceled(token); });
-        output.Init(source);
+        output.Init(WithLeadIn(source));
         output.Play();
         await finished.Task;
         await Task.Delay(150, token);
+    }
+
+    // A short silent lead-in keeps devices that wake up slowly from clipping the first word.
+    private static IWaveProvider WithLeadIn(IWaveProvider source)
+    {
+        try { return new NAudio.Wave.SampleProviders.OffsetSampleProvider(source.ToSampleProvider()) { DelayBy = TimeSpan.FromMilliseconds(120) }.ToWaveProvider(); }
+        catch (Exception) { return source; }
     }
 
     // Renders one voice to a WAV file with the same Piper arguments used for playback (samples and checks).
@@ -890,7 +991,7 @@ internal sealed class VoiceEngine : IDisposable
             process.StandardInput.Close();
             // A stuck engine must not leave the supervisor silent forever.
             using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
-            watchdog.CancelAfter(TimeSpan.FromSeconds(60));
+            watchdog.CancelAfter(VoiceTimeouts.Of(60));
             using var kill = watchdog.Token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
             await process.StandardOutput.BaseStream.CopyToAsync(pcm, token);
             token.ThrowIfCancellationRequested();
@@ -953,6 +1054,8 @@ internal sealed class VoiceController
     public VoiceController(string root, Func<bool> blocked, Action<string> report)
     {
         Settings = VoiceSettings.Load(root);
+        VoiceTimeouts.Favor = Settings.FavorCompleteness;
+        VoiceTrace.Root = root;
         this.blocked = blocked;
         this.report = report;
         Root = root;
@@ -966,6 +1069,7 @@ internal sealed class VoiceController
     public void Apply(VoiceSettings next)
     {
         Settings = next;
+        VoiceTimeouts.Favor = next.FavorCompleteness;
         next.Save(Root);
         if (!next.Enabled) Stop();
         else if (Selected()?.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal) == true) { try { engine.PrewarmChatterbox(); } catch (Exception) { /* falls back when speaking */ } }

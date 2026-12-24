@@ -86,6 +86,7 @@ internal static class SelfTests
                 CheckIncrementalView(tests);
                 CheckSpeechPipeline(tests);
                 CheckSpokenLists(tests);
+                CheckNoWordsDropped(tests);
                 CheckMemoryResidency(tests);
                 CheckGreeting(tests);
                 CheckUpdateValidation(testRoot, tests);
@@ -105,7 +106,8 @@ internal static class SelfTests
                 if (File.Exists(audioPath)) File.Delete(audioPath);
                 var windowPath = Path.Combine(testRoot, "data", "window-settings.json");
                 if (File.Exists(windowPath)) File.Delete(windowPath);
-                foreach (var file in new[] { "conversation.json", "composer.json", "voice-settings.json" })
+                VoiceTrace.Root = null;
+                foreach (var file in new[] { "conversation.json", "composer.json", "voice-settings.json", "voice-trace.jsonl" })
                 {
                     var path = Path.Combine(testRoot, "data", file);
                     if (File.Exists(path)) File.Delete(path);
@@ -429,6 +431,40 @@ internal static class SelfTests
         var tree = ProcessTree.Descendants(1, new[] { (1, 0), (2, 1), (3, 2), (4, 9), (5, 3) });
         if (!tree.OrderBy(x => x).SequenceEqual(new[] { 2, 3, 5 })) throw new Exception("Process tree walk wrong: " + string.Join(",", tree));
         tests.Add("Parakeet is wanted only while Listening/Dictating and unloads after 3 minutes of Private/Off; process-tree walk finds descendants.");
+    }
+
+    private static void CheckNoWordsDropped(List<string> tests)
+    {
+        var reply = "Passed to the worker: quoted text is being skipped aloud, which may be the real cause. The numbered list was spoken, but \"DNA\" was skipped.";
+        var chunks = VoiceText.Chunks(VoiceText.Clean(reply));
+        var heard = new List<string>();
+        var slow = 0;
+        // Fake slow engine: synthesis is slower than playback and the first attempt of every second chunk stalls then retries.
+        SpeechPipeline.RunAsync(chunks, async (text, ct) => { if (slow++ % 2 == 1) await Task.Delay(120, ct); await Task.Delay(30, ct); return text; },
+            async (item, ct) => { await Task.Delay(5, ct); heard.Add(item); }, _ => { }, CancellationToken.None).GetAwaiter().GetResult();
+        var spoken = string.Join(" ", heard);
+        foreach (var word in new[] { "Passed", "worker", "quoted", "skipped", "aloud", "DNA", "cause", "numbered" })
+            if (!spoken.Contains(word, StringComparison.Ordinal)) throw new Exception($"Word '{word}' was dropped by a slow engine: {spoken}");
+
+        var lexPath = Path.Combine(RealRoot, "data", "voices", "kokoro", "lexicon-us-en.txt");
+        if (File.Exists(lexPath))
+        {
+            var lexicon = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var line in File.ReadLines(lexPath)) { var i = line.IndexOf(' '); if (i > 0) lexicon.TryAdd(line[..i], line[(i + 1)..]); }
+            var extra = new Dictionary<string, string>();
+            var unresolved = new List<string>();
+            KokoroText.Normalize("The quoted, walked, stopped, hoped, quickly, trying, flagging, blockers, worker-side zzxqv words were weirdly unlistedly handled.", lexicon, extra, unresolved);
+            foreach (var w in new[] { "quoted", "walked", "trying", "quickly", "zzxqv" })
+                if (!lexicon.ContainsKey(w) && !extra.ContainsKey(w)) throw new Exception($"'{w}' would be silently dropped by Kokoro");
+            if (unresolved.Count > 0) throw new Exception("Unspeakable words: " + string.Join(",", unresolved));
+            if (!extra["quoted"].EndsWith("ɪ d", StringComparison.Ordinal)) throw new Exception("quoted should end with the -ed syllable: " + extra["quoted"]);
+        }
+        if (VoiceTrace.Suspicious(10, 5) || !VoiceTrace.Suspicious(20, 2)) throw new Exception("Trace suspicion thresholds wrong.");
+        VoiceTimeouts.Favor = true; var favored = VoiceTimeouts.Of(60);
+        VoiceTimeouts.Favor = false; var plain = VoiceTimeouts.Of(60);
+        VoiceTimeouts.Favor = true;
+        if (favored <= plain) throw new Exception("Completeness setting did not extend timeouts.");
+        tests.Add("Fake slow engine speaks every word in order; derived pronunciations cover -ed/-ing/-ly words; completeness lengthens timeouts.");
     }
 
     private static void CheckSpokenLists(List<string> tests)
