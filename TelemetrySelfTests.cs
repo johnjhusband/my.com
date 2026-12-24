@@ -32,12 +32,23 @@ internal static class TelemetrySelfTests
                 done.Set();
             });
             done.Wait(5000);
+            // Reads share the file with the writer (a plain ReadAllText blocked appends and lost records, the cause of the one-off failure).
+            string ReadLog()
+            {
+                try
+                {
+                    using var stream = new FileStream(Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    return reader.ReadToEnd();
+                }
+                catch (IOException) { return ""; }
+            }
             var wait = Environment.TickCount64 + 3000;
-            while (Environment.TickCount64 < wait && !File.ReadAllText(Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl")).Contains("\"kind\":\"hang\"")) { tel.Flush(); Thread.Sleep(50); }
+            while (Environment.TickCount64 < wait && !ReadLog().Contains("\"kind\":\"hang\"")) { tel.Flush(); Thread.Sleep(50); }
             tel.SampleNow(); tel.Flush();
             if (tel.HangCount != 1) throw new Exception($"Expected one hang, got {tel.HangCount}.");
             if (tel.LongestHangMs < 300 || !tel.LastHangCause.Contains("synthetic-render > synthetic-file-io")) throw new Exception("Hang cause or duration missing: " + tel.LastHangCause);
-            var log = File.ReadAllText(Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd") + ".jsonl"));
+            var log = ReadLog();
             foreach (var kind in new[] { "\"kind\":\"hang-start\"", "\"kind\":\"hang\"", "\"kind\":\"slow-op\"", "\"kind\":\"sample\"", "workingSetMB", "managedHeapMB", "gc2", "systemAvailableMB", "conversationChars" })
                 if (!log.Contains(kind)) throw new Exception("Telemetry log lacks " + kind);
             queue.CompleteAdding();

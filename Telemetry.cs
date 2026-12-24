@@ -266,9 +266,16 @@ internal sealed class Telemetry : IDisposable
                 File.AppendAllLines(path, lines);
                 if (DateTime.UtcNow - lastPrune > TimeSpan.FromHours(1)) Prune();
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException) { Requeue(lines); }
+            catch (UnauthorizedAccessException) { Requeue(lines); }
         }
+    }
+
+    // A transient sharing violation (a reader holding the day file) must not lose records; they go back for the next flush.
+    private void Requeue(List<string> lines)
+    {
+        foreach (var line in lines)
+            if (pending.Count < 5000 && JsonSerializer.Deserialize<Dictionary<string, object?>>(line) is { } e) pending.Enqueue(e);
     }
 
     // 7 days and a 100 MB total; the oldest files go first.
