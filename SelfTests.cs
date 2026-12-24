@@ -253,6 +253,22 @@ internal static class SelfTests
         var norm = KokoroText.Normalize("myDot GitHub version 0.11.0 has 3 files and 1,250 minutes, 50%.", lex, extra);
         Expect(norm == "my Dot Git Hub version zero point eleven point zero has three files and one thousand two hundred fifty minutes, fifty percent.", $"Kokoro text prep wrong: {norm}");
         Expect(extra["minutes"] == "m ˈ ɪ n ə t s" && extra["files"] == "f ˈ I l z", "plural words missing from the lexicon should be built from the base word");
+        // Acronyms missing from the Kokoro lexicon were silently dropped ("which holds the DNA" lost "DNA").
+        var letters = new Dictionary<string, string> { ["d"] = "d ˈ i", ["n"] = "ˈ ɛ n", ["a"] = "A", ["p"] = "p ˈ i", ["i"] = "ˈ I", ["ok"] = "ˌ O k ˈ A", ["holds"] = "h ˈ O l d z" };
+        var acr = new Dictionary<string, string>();
+        var acrText = KokoroText.Normalize("It holds the DNA, the API, the APIs and OK, plus JSON.", letters, acr);
+        Expect(acr["dna"] == "d ˈ i ˈ ɛ n A" && acr["api"] == "A p ˈ i ˈ I" && acr["apis"] == "A p ˈ i ˈ I z" && acr["json"] == "ʤ ˈ A s ə n" && !acr.ContainsKey("ok") && acrText.Contains("DNA"), $"acronyms not given pronunciations: {string.Join(";", acr)}");
+        var cell = VoiceText.Clean("1. Nucleus, which holds the DNA. 2. Mitochondria, which make energy. 3. Cell membrane, which controls what enters and leaves.");
+        var cellSpoken = string.Join(" ", VoiceText.Chunks(cell));
+        Expect(cellSpoken.Contains("First, nucleus, which holds the DNA.") && cellSpoken.Contains("Second, mitochondria, which make energy.") && cellSpoken.Contains("Third, cell membrane, which controls what enters and leaves."), $"inline numbered list not spoken whole: {cellSpoken}");
+        var kokoroRoot = Path.Combine(RealRoot, "data", "voices", "kokoro", "lexicon-us-en.txt");
+        if (File.Exists(kokoroRoot))
+        {
+            var real = File.ReadLines(kokoroRoot).Select(l => (i: l.IndexOf(' '), l)).Where(x => x.i > 0).GroupBy(x => x.l[..x.i]).ToDictionary(g => g.Key, g => g.First().l[(g.First().i + 1)..]);
+            var realExtra = new Dictionary<string, string>();
+            KokoroText.Normalize(cell, real, realExtra);
+            Expect(realExtra.ContainsKey("dna") && realExtra["dna"].Split(' ').Length >= 3, "real lexicon: DNA not given a pronunciation");
+        }
         var kokoroArgs = KokoroCatalog.Arguments("r", new KokoroVoice("kokoro:af_heart", "Heart", "en-US", false, 3, false), 0.5, "o.wav", "Hello.", null);
         Expect(kokoroArgs.Contains("--sid=3") && kokoroArgs.Contains("--kokoro-length-scale=2") && kokoroArgs[^1] == "Hello.", "Kokoro arguments wrong");
 
@@ -263,6 +279,11 @@ internal static class SelfTests
             Task.Run(() => live.RenderKokoroAsync(live.KokoroVoices()[0], "Hello John, this is a test of the voice. Can you hear it?", 1.0, wav, CancellationToken.None)).GetAwaiter().GetResult();
             using (var reader = new NAudio.Wave.AudioFileReader(wav)) Expect(reader.TotalTime.TotalSeconds > 2, "Kokoro rendered too little audio");
             File.Delete(wav);
+            // Silent render: before the fix "DNA" produced no audio at all.
+            var acronymWav = Path.Combine(Path.GetTempPath(), "myDot-selftest-acronym.wav");
+            Task.Run(() => live.RenderKokoroAsync(live.KokoroVoices()[0], "DNA. DNA. DNA. DNA.", 1.0, acronymWav, CancellationToken.None)).GetAwaiter().GetResult();
+            using (var reader = new NAudio.Wave.AudioFileReader(acronymWav)) Expect(reader.TotalTime.TotalSeconds > 1.5, $"Kokoro dropped the acronym DNA ({reader.TotalTime.TotalSeconds:0.0}s)");
+            File.Delete(acronymWav);
         }
         // Real neural stop latency (silent output) when the installed engine is present.
         if (live.PiperVoices().Count > 0 || live.KokoroVoices().Count > 0)

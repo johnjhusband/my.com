@@ -97,6 +97,8 @@ internal static class VoiceText
     private static readonly Regex UnixPath = new(@"(?<![\w:./\\])(?:~|\.{1,2})?/(?:[\w.\-@]+/)*[\w.\-@]+", RegexOptions.Compiled);
     private static readonly Regex Tag = new(@"</?[A-Za-z][^>]*>", RegexOptions.Compiled);
     private static readonly Regex Bullet = new(@"^\s*(?:[-*+]|\d+[.)])\s+", RegexOptions.Compiled);
+    private static readonly Regex InlineList = new(@"(?:^|\s)1[.)]\s+[A-Z][^\n]*?[.!?;,]\s+2[.)]\s+[A-Z]", RegexOptions.Compiled);
+    private static readonly Regex InlineBreak = new(@"(?<![\n\d])\s+(?=\d{1,2}[.)]\s+[A-Z])", RegexOptions.Compiled);
     private static readonly Regex Rule = new(@"^\s*([-*_=]\s*){3,}$", RegexOptions.Compiled);
     private static readonly Regex Emphasis = new(@"\*+|(?<!\w)_+|_+(?!\w)|~~", RegexOptions.Compiled);
 
@@ -114,6 +116,8 @@ internal static class VoiceText
         foreach (var secret in Secrets)
             text = secret.Replace(text, "a secret value");
         if (Fence.IsMatch(text)) { code = true; text = Fence.Replace(text, "\n"); }
+        // A numbered list written inline ("1. A. 2. B. 3. C.") becomes one line per item so each is read as First, Second, Third.
+        if (InlineList.IsMatch(text)) text = InlineBreak.Replace(text, "\n");
 
         var paragraphs = new List<string>();
         var current = new List<string>();
@@ -491,12 +495,44 @@ internal sealed class KokoroText : IDisposable
         text = Regex.Replace(text, @"[A-Za-z][A-Za-z']*", m =>
         {
             var word = m.Value.ToLowerInvariant();
+            var acronym = Acronym(m.Value, lexicon);
+            if (acronym != null) { extra[word] = acronym; return m.Value; }
             if (lexicon.ContainsKey(word) || extra.ContainsKey(word)) return m.Value;
             var inflected = Inflect(word, lexicon);
             if (inflected != null) extra[word] = inflected;
             return m.Value;
         });
         return Regex.Replace(text, @"\s+", " ").Trim();
+    }
+
+    // Kokoro drops any word missing from its lexicon, which silently removed acronyms such as "DNA". Short all-caps tokens that
+    // the lexicon lacks are spelled letter by letter using the lexicon's own single-letter entries (d -> "d ˈ i"); a trailing
+    // lowercase s ("APIs") adds the plural. Common pronounceable acronyms use the map.
+    private static readonly Dictionary<string, string> AcronymWords = new(StringComparer.Ordinal)
+    {
+        ["GUI"] = "ɡ ˈ u i", ["JSON"] = "ʤ ˈ A s ə n", ["SQL"] = "s ˈ i k w ə l", ["YAML"] = "j ˈ æ m ə l",
+    };
+
+    private static string? Acronym(string token, IReadOnlyDictionary<string, string> lexicon)
+    {
+        var plural = token.Length > 2 && token[^1] == 's' && token[..^1].All(c => c is >= 'A' and <= 'Z');
+        var core = plural ? token[..^1] : token;
+        if (core.Length < 2 || core.Length > 6 || !core.All(c => c is >= 'A' and <= 'Z')) return null;
+        if (!plural && lexicon.ContainsKey(core.ToLowerInvariant())) return null;
+        if (plural && lexicon.ContainsKey(token.ToLowerInvariant())) return null;
+        string spelled;
+        if (AcronymWords.TryGetValue(core, out var known)) spelled = known;
+        else
+        {
+            var parts = new List<string>();
+            foreach (var c in core)
+            {
+                if (!lexicon.TryGetValue(char.ToLowerInvariant(c).ToString(), out var letter)) return null;
+                parts.Add(letter);
+            }
+            spelled = string.Join(" ", parts);
+        }
+        return plural ? spelled + " z" : spelled;
     }
 
     private static string? Inflect(string word, IReadOnlyDictionary<string, string> lexicon)
