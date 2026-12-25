@@ -17,7 +17,7 @@ internal sealed record RedactionRegion(Rectangle Box, string Category);
 /// <summary>A character range within a string that matched a secret category.</summary>
 internal sealed record TextSpan(int Start, int Length, string Category);
 
-// The seam for a local model (backlog B3): any detector that can look at the image and the OCR result and return regions to black out.
+// The seam for extra detectors, such as the local private-information model (PrivacyRegionDetector): any detector that can look at the image and the OCR result and return regions to black out.
 /// <summary>Finds regions of an image that should be blacked out.</summary>
 internal interface IRegionDetector
 {

@@ -166,6 +166,9 @@ internal sealed record ScreenLookResult(string Path, string Name, int Width, int
 /// <summary>Captures a window or all screens, redacts secrets locally and saves the result under data\inbox\screens.</summary>
 internal static class ScreenLook
 {
+    // The local private-information model (PrivacyRegionDetector) is added here while the Settings switch is on.
+    public static readonly List<IRegionDetector> ExtraDetectors = new();
+
     private const long MaxBytes = 4_500_000;
     private const int MaxEdge = 2560;
 

@@ -39,7 +39,7 @@ You can run the installer again at any time; steps that are finished are skipped
 - Everything is stored under the `data` folder on your computer: listening log (encrypted), conversation history, settings. None of it is uploaded to the project repository. The listening log is kept for a year at most and you can delete it from Listening settings.
 - Audio is transcribed and discarded; it is not kept unless you turn on the debugging option.
 - In a detected meeting, listening goes private unless you chose otherwise.
-- **Screenshots:** when myDot or a worker needs to look at the screen, the picture is first checked on your computer. Password boxes, card numbers, emails, keys and windows such as password managers or bank sign-ins are blacked out before anything is sent. This catches what rules can recognise; other private content can still be visible, so keep sensitive windows closed when you ask her to look. If the Windows text-recognition pack is missing, the text check is skipped and she tells you.
+- **Screenshots:** when myDot or a worker needs to look at the screen, the picture is first checked on your computer. Password boxes, card numbers, emails, keys and windows such as password managers or bank sign-ins are blacked out before anything is sent. A small model that runs only on your computer also looks at the text in the picture. This catches what rules and that model can recognise; other private content can still be visible, so keep sensitive windows closed when you ask her to look. If the Windows text-recognition pack is missing, the text check is skipped and she tells you.
 - **Computer control** (letting a worker use a browser or an app) is **off by default**. If you turn it on in Settings, you grant each site or app for a short time, you see every action, and **Ctrl+Alt+K** stops everything at once.
 
 ## Updating and rolling back
@@ -56,6 +56,7 @@ You can run the installer again at any time; steps that are finished are skipped
 | Settings > Voice | Voice, speed, volume, spoken replies on/off, greeting at startup |
 | Settings > Worker limits | How many workers can run at once |
 | Settings > Copilot sign-in account | Which GitHub account Copilot uses |
+| Settings > Remove private information before sending (local model) | On by default. Replaces names, emails, phone numbers, passwords, keys and similar items with placeholders on your computer before anything is sent; the line under the status shows whether it is active. The check runs in a separate background process, so even if it crashes myDot keeps running. If it cannot run, myDot holds your message and lets you send it as it is. |
 | Settings > Computer control | Off by default; see Privacy |
 | Settings > Roll back to previous version | Manual rollback |
 

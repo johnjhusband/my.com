@@ -336,7 +336,13 @@ internal sealed partial class MainForm
         voice.Stop();
         try
         {
-            var outcome = await WakeDelivery.SubmitAsync(history, ready, message => runtime.SendAsync(message), text);
+            if (await PrivacyGateAsync(text, "this spoken request") is not { } cleaned)
+            {
+                OnUi(() => request.Text = ComposerSettings.AppendDictation(request.Text, text));
+                Append(Edition.Current.AssistantName, "I heard a request but held it; the text is in the request box.");
+                return;
+            }
+            var outcome = await WakeDelivery.SubmitAsync(history, ready, message => runtime.SendAsync(message), cleaned);
             if (outcome == WakeDeliveryOutcome.QueuedNotReady) Append(Edition.Current.AssistantName, $"I heard a request, but {Edition.Current.EngineLabel} is not ready. It is queued and will be sent when {Edition.Current.EngineLabel} is ready.");
         }
         catch (Exception e) { Append("Runtime", e.Message); }
@@ -444,12 +450,14 @@ internal sealed partial class MainForm
                     TimeOnly? start = TimeOnly.TryParse(Str("start"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var s0) ? s0 : null;
                     TimeOnly? end = TimeOnly.TryParse(Str("end"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var e0) ? e0 : null;
                     var query = Str("query");
-                    _ = Task.Run(() =>
+                    _ = Task.Run(async () =>
                     {
                         try
                         {
                             var r = listening.Read(day, start, end, query);
-                            return (object)new { ok = true, date = day.ToString("yyyy-MM-dd"), entries = r.Entries, matchedEntries = r.MatchedEntries, truncated = r.Truncated, corruptRecords = r.Corrupt, text = r.Text };
+                            if (await PrivacyGateAsync(r.Text, "the listening transcript") is not { } text)
+                                return (object)new { ok = false, error = new { code = "held", message = "The user held the transcript because the private-information filter could not check it." } };
+                            return (object)new { ok = true, date = day.ToString("yyyy-MM-dd"), entries = r.Entries, matchedEntries = r.MatchedEntries, truncated = r.Truncated, corruptRecords = r.Corrupt, text };
                         }
                         catch (Exception e) { return (object)new { ok = false, error = new { code = "read-failed", message = e.Message } }; }
                     }).ContinueWith(t => SendVoiceResponseAsync(id, t.Result, null));

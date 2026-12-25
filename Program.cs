@@ -4,10 +4,11 @@ namespace MyDot;
 /// <summary>Process entry point and diagnostic command-line modes.</summary>
 internal static class Program
 {
-    /// <summary>Runs a headless diagnostic mode (--self-test, --speech-check, --prune-sessions, --memory-report) if requested, otherwise enforces a single instance and runs <see cref="MainForm"/> on the STA thread. Returns the process exit code.</summary>
+    /// <summary>Runs a headless diagnostic mode (--self-test, --speech-check, --prune-sessions, --memory-report, or the internal --privacy-helper model process) if requested, otherwise enforces a single instance and runs <see cref="MainForm"/> on the STA thread. Returns the process exit code.</summary>
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Contains("--privacy-helper")) return PrivacyHelper.Run(args);
         var root = FindRoot(args);
         Directory.CreateDirectory(Path.Combine(root, "data"));
         if (args.Contains("--self-test")) return SelfTests.Run(root);
