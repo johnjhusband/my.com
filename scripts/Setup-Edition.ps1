@@ -29,8 +29,8 @@ $rel = [IO.Path]::GetRelativePath($Source, $engineDir)
 
 $plan = @(
     "git archive HEAD of $Source -> $Target (committed files only; no data\, no app\)",
-    "npm ci in $Target",
-    "npm ci in $Target\$rel when it has a package.json",
+    "npm install in $Target",
+    "npm install in $Target\$rel when it has a package.json",
     "dotnet publish -c Release -> $Target\app",
     "write $Target\data\edition.txt = $Edition")
 if ($DryRun) { $plan | ForEach-Object { "DRY RUN: $_" }; return }
@@ -46,11 +46,11 @@ try {
 
 Push-Location $Target
 try {
-    npm ci --no-audit --no-fund
-    if ($LASTEXITCODE) { throw 'npm ci failed.' }
+    npm install --no-audit --no-fund
+    if ($LASTEXITCODE) { throw 'npm install failed.' }
     if (Test-Path (Join-Path $rel 'package.json')) {
         Push-Location $rel
-        try { npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'engine npm ci failed.' } } finally { Pop-Location }
+        try { npm install --no-audit --no-fund; if ($LASTEXITCODE) { throw 'engine npm install failed.' } } finally { Pop-Location }
     }
     & $Dotnet publish MyDot.csproj -c Release -o (Join-Path $Target 'app')
     if ($LASTEXITCODE) { throw 'dotnet publish failed.' }
