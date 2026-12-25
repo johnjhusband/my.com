@@ -3,7 +3,9 @@ using System.Text.RegularExpressions;
 
 namespace MyDot;
 
+/// <summary>A run of text with inline formatting flags.</summary>
 internal sealed record MdSpan(string Text, bool Bold = false, bool Italic = false, bool Code = false);
+/// <summary>One rendered line: a prefix (indent, bullet or number), its spans, and whether it is fenced code or a heading.</summary>
 internal sealed record MdLine(string Prefix, List<MdSpan> Spans, bool Code = false, bool Heading = false);
 
 // Small markdown subset for the Conversation tab: blockquotes, headings, bullets, bold, italic, inline and fenced code.
@@ -16,6 +18,7 @@ internal static partial class Markdown
     [GeneratedRegex(@"^\s*#{1,6}\s+(.*?)\s*#*\s*$")] private static partial Regex Heading();
     [GeneratedRegex(@"^\s*([-*_])(\s*\1){2,}\s*$")] private static partial Regex Rule();
 
+    /// <summary>Parses the markdown subset into display lines; strips quote markers, turns rules into a line of box characters and trims trailing blank lines.</summary>
     internal static List<MdLine> Parse(string text)
     {
         var lines = new List<MdLine>();
@@ -39,6 +42,7 @@ internal static partial class Markdown
         return lines;
     }
 
+    /// <summary>Renders the markdown as plain text with no formatting (prefixes kept, links shown as "text (url)").</summary>
     internal static string Plain(string text) =>
         string.Join("\n", Parse(text).Select(l => l.Prefix + string.Concat(l.Spans.Select(s => s.Text))));
 

@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 
 namespace MyDot;
 
+// Shared colours (with high-contrast fallbacks), control styling and the tray/window icon.
+/// <summary>Palette and styling helpers; colours switch to system colours when Windows high contrast is on.</summary>
 internal static class AppTheme
 {
     private static bool HighContrast => SystemInformation.HighContrast;
@@ -17,6 +19,7 @@ internal static class AppTheme
     internal static Color Attention => HighContrast ? SystemColors.Highlight : Color.FromArgb(255, 238, 193);
     internal static Color OnAttention => HighContrast ? SystemColors.HighlightText : Color.FromArgb(99, 61, 0);
 
+    /// <summary>Recursively styles a control tree. Control.Tag selects the role: "page", "hero", "muted" (labels) or "primary" (buttons); everything else uses the surface style.</summary>
     internal static void Apply(Control control)
     {
         control.ForeColor = Ink;
@@ -58,6 +61,7 @@ internal static class AppTheme
         foreach (Control child in control.Controls) Apply(child);
     }
 
+    /// <summary>Draws a 32x32 app icon with a state badge ("square", "bars", "diamond", "ring"; anything else is a dot) and returns an independent copy the caller owns.</summary>
     internal static Icon CreateIcon(string badge = "dot")
     {
         using var bitmap = new Bitmap(32, 32);

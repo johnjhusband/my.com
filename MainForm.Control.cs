@@ -16,6 +16,7 @@ internal sealed partial class MainForm
     private string ControlSettingsPath => Path.Combine(root, "data", "control-settings.json");
     private string ControlActivityPath => Path.Combine(root, "data", "control", "activity.jsonl");
 
+    // Reads the on/off flag from control-settings.json; any missing or invalid file means off.
     private bool ReadControlEnabled()
     {
         try
@@ -27,6 +28,7 @@ internal sealed partial class MainForm
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return false; }
     }
 
+    // Registers the Ctrl+Alt+K kill-switch hotkey (only when control is enabled).
     private void InitControl()
     {
         controlEnabled = ReadControlEnabled();
@@ -42,6 +44,7 @@ internal sealed partial class MainForm
         catch (Exception e) { Append("Computer control", "Could not reach the runtime: " + e.Message); }
     }
 
+    // Applies a control-state message from the runtime (enabled, killed, active grants) and refreshes the open dialog.
     private void HandleControlState(JsonElement message)
     {
         controlEnabled = message.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
@@ -55,6 +58,7 @@ internal sealed partial class MainForm
         RefreshControlDialog();
     }
 
+    // Appends one runtime activity entry to the in-memory log (last 200) and the open dialog's list.
     private void HandleControlActivity(JsonElement message)
     {
         if (!message.TryGetProperty("entry", out var e)) return;
@@ -84,6 +88,7 @@ internal sealed partial class MainForm
         if (controlStatusLabel != null) controlStatusLabel.Text = !controlEnabled ? "Computer control is OFF." : controlKilled ? "Stopped by KILL. Nothing is allowed until you add a permission." : controlGrants.Count == 0 ? "ON, but nothing is allowed yet." : $"ON. {controlGrants.Count} permission(s) active.";
     }
 
+    // Modal dialog for managing the on/off setting, permission grants, the kill button and the activity log.
     private void ShowControlSettings()
     {
         var enable = new CheckBox { Text = $"Let {Edition.Current.AssistantName} use my computer (takes effect after Restart runtime). Off by default.", Checked = ReadControlEnabled(), AutoSize = true, Dock = DockStyle.Top };
@@ -138,6 +143,7 @@ internal sealed partial class MainForm
         controlGrantList = null; controlLog = null; controlStatusLabel = null;
     }
 
+    // Last 60 lines of the persisted activity log, formatted for display; empty on any read problem.
     private IEnumerable<string> ReadActivityTail()
     {
         try

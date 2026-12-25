@@ -21,6 +21,7 @@ internal sealed partial class MainForm
     private int flashTicks;
     private bool privacyHotkeyOk, consentOpen;
 
+    // Default Windows capture device id, or null if none is available.
     private static string? DefaultCaptureId()
     {
         try
@@ -32,6 +33,7 @@ internal sealed partial class MainForm
         catch { return null; }
     }
 
+    // Builds the listening controller, wires wake/dictation callbacks, the residency timer (30 s) and the privacy hotkey.
     private void CreateListening()
     {
         listening = new ListeningController(new ListeningOptions
@@ -151,6 +153,7 @@ internal sealed partial class MainForm
         });
     }
 
+    // Short status line for the speech model (loaded, unloaded-but-reloadable, or unavailable).
     private string SpeechStatusText()
     {
         if (speech.Ready) return $"{speech.ActiveProfile?.Label}. Dictation mic closed.";
@@ -158,6 +161,7 @@ internal sealed partial class MainForm
         return "Speech unavailable";
     }
 
+    // Builds the top banner: state label, detail text, privacy toggle and listening settings button.
     private Control BuildListenBanner()
     {
         var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
@@ -174,6 +178,7 @@ internal sealed partial class MainForm
 
     private string PrivacyShortcut { get { var s = listening.Settings; return StopSpeaking.Describe(s.PrivacyModifiers, (Keys)s.PrivacyKey); } }
 
+    // Banner text, colours and tray-icon badge for a listening state (high-contrast aware).
     private static (string Text, Color Back, Color Fore, string Badge) StyleFor(ListenState state)
     {
         if (SystemInformation.HighContrast)
@@ -193,6 +198,7 @@ internal sealed partial class MainForm
         };
     }
 
+    // Refreshes banner, buttons, window title, tray text (max 63 chars) and badge icon from the current listening state.
     private void UpdateListeningUi()
     {
         if (listening == null || IsDisposed) return;
@@ -237,6 +243,7 @@ internal sealed partial class MainForm
         UpdateListeningUi();
     }
 
+    // Registers the global privacy hotkey from settings; on failure tells the user and keeps the banner button as the fallback.
     private void RegisterPrivacyHotkey()
     {
         var s = listening.Settings;
@@ -253,6 +260,7 @@ internal sealed partial class MainForm
         UpdateListeningUi();
     }
 
+    // Dialog that captures a new privacy shortcut; restores the previous registration if the new one is rejected.
     private void ChangePrivacyHotkey(Form owner)
     {
         using var dialog = new Form { Text = "myDot privacy shortcut", Width = 480, Height = 160, StartPosition = FormStartPosition.CenterParent };
@@ -321,6 +329,7 @@ internal sealed partial class MainForm
         finally { consentOpen = false; UpdateListeningUi(); }
     }
 
+    // Delivers a wake-word request to the runtime, or queues it if the runtime is not ready; also stops any speech output.
     private async Task SendWakeRequestAsync(string text)
     {
         if (exiting) return;
@@ -333,6 +342,7 @@ internal sealed partial class MainForm
         catch (Exception e) { Append("Runtime", e.Message); }
     }
 
+    // Modal dialog for the listening options (enable, resume, meeting policy, privacy shortcut and more).
     private void ShowListeningSettings()
     {
         using var dialog = new Form { Text = "myDot listening settings", Width = 700, Height = 700, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
@@ -412,6 +422,7 @@ internal sealed partial class MainForm
     }
 
     // Supervisor tools. Transcript text only ever leaves here as data inside a read result.
+    // Handles supervisor listening tool requests (status, read, pause, resume, delete) and replies via SendVoiceResponseAsync.
     private void HandleListeningRequest(JsonElement message)
     {
         var id = message.GetProperty("id").GetString()!;

@@ -4,13 +4,18 @@ using System.Text;
 
 namespace MyDot;
 
+/// <summary>A pasted attachment: where it is stored, its kind ("image", "file", "other" or "folder-reference"), size in bytes, and whether it is only referenced by path.</summary>
 internal sealed record PasteItem(string Path, string Kind, string Name, long Size, string Description, bool Reference = false);
 
 // Saves clipboard payloads that cannot live in the text box under data\inbox\<timestamp>\.
+/// <summary>Captures non-text-box clipboard content (files, images, long text, raw formats) into the inbox folder, enforcing count and size limits.</summary>
 internal static class ClipboardInbox
 {
+    /// <summary>Maximum attachments per message.</summary>
     public const int MaxCount = 10;
+    /// <summary>Per-item size limits and the total limit, in bytes.</summary>
     public const long ImageLimit = 10 * 1024 * 1024, FileLimit = 50 * 1024 * 1024, OtherLimit = 10 * 1024 * 1024, TotalLimit = 100 * 1024 * 1024;
+    /// <summary>Pasted text longer than this many characters is saved as a file instead of inserted.</summary>
     public const int TextAsFileThreshold = 20000;
     private static readonly HashSet<string> synthesized = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -18,8 +23,10 @@ internal static class ClipboardInbox
         "FileContents", "Locale", "OEMText", "UnicodeText", "Text", "System.String", "CSV", "Dib", "DibV5", "Shell IDList Array", "Preferred DropEffect"
     };
 
+    /// <summary>Outcome of a capture: text to insert (if any), saved attachments, and user-facing notes about anything skipped or failed.</summary>
     public sealed record Result(string? Text, List<PasteItem> Items, List<string> Notes);
 
+    /// <summary>Plain-language description of how the attachment is made available to the model.</summary>
     public static string Describe(PasteItem item) => item.Kind switch
     {
         "image" when item.Size <= 5 * 1024 * 1024 && System.IO.Path.GetExtension(item.Name).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" => "sent to the model as an image, and stored by path",
@@ -42,8 +49,11 @@ internal static class ClipboardInbox
         catch (ExternalException) { return false; }
     }
 
+    /// <summary>Formats a byte count as B, KB or MB.</summary>
     public static string Format(long bytes) => bytes >= 1048576 ? $"{bytes / 1048576.0:0.0} MB" : bytes >= 1024 ? $"{bytes / 1024.0:0.0} KB" : $"{bytes} B";
 
+    /// <summary>Reads the clipboard (retrying if busy) and saves files, long text, images or raw formats under data\inbox\&lt;timestamp&gt;, subject to the limits; folders are referenced, not copied. Must run on the UI thread.</summary>
+    /// <param name="existing">Attachments already on the message, counted toward the limits.</param>
     public static Result Capture(string root, IReadOnlyList<PasteItem> existing)
     {
         var items = new List<PasteItem>();
@@ -142,6 +152,7 @@ internal static class ClipboardInbox
         return new(text, items, notes);
     }
 
+    /// <summary>An image extracted from the clipboard: bytes, file extension, a source description and optional dimension text.</summary>
     public sealed record Picture(byte[] Bytes, string Extension, string Source, string SizeText);
 
     private static readonly System.Text.RegularExpressions.Regex metadataFormat = new(
@@ -183,6 +194,7 @@ internal static class ClipboardInbox
         return bmp;
     }
 
+    /// <summary>Re-encodes image bytes as PNG; returns null if they cannot be decoded.</summary>
     public static byte[]? ToPng(byte[] encoded)
     {
         try

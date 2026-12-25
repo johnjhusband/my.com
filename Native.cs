@@ -3,11 +3,15 @@ using System.Runtime.InteropServices;
 
 namespace MyDot;
 
+// Win32 interop helpers: a global hotkey window and a job object that kills child processes with the app.
+/// <summary>Message-only native window that registers a system-wide hotkey and raises <see cref="Pressed"/> on the UI thread's message loop.</summary>
 internal sealed class HotKey : NativeWindow, IDisposable
 {
     private readonly int id;
+    /// <summary>Raised when the registered hotkey is pressed.</summary>
     public event Action? Pressed;
     public HotKey(int id = 0x4D44) { this.id = id; CreateHandle(new CreateParams()); }
+    /// <summary>Replaces any current registration with the given modifier flags and virtual key (MOD_NOREPEAT is added); throws Win32Exception if the combination is taken.</summary>
     public void Register(uint modifiers, uint key)
     {
         UnregisterHotKey(Handle, id);
@@ -26,6 +30,7 @@ internal sealed class HotKey : NativeWindow, IDisposable
     private static extern bool UnregisterHotKey(IntPtr window, int id);
 }
 
+/// <summary>Windows job object configured to kill all assigned processes when the job handle closes (kill-on-close).</summary>
 internal sealed class ChildProcessJob : IDisposable
 {
     private IntPtr handle;
@@ -38,6 +43,7 @@ internal sealed class ChildProcessJob : IDisposable
         if (!SetInformationJobObject(handle, 9, ref limits, (uint)Marshal.SizeOf<ExtendedLimitInformation>()))
             throw new Win32Exception();
     }
+    /// <summary>Adds the process (and its future children) to the job; throws Win32Exception on failure.</summary>
     public void Attach(System.Diagnostics.Process process)
     {
         if (!AssignProcessToJobObject(handle, process.Handle))

@@ -5,6 +5,7 @@ namespace MyDot;
 // Backlog B2: the supervisor's screen_windows / screen_look tools land here. The app captures and redacts; the runtime only ever sees the redacted file.
 internal sealed partial class MainForm
 {
+    /// <summary>Handles a screen request message (action "windows" or "look") on a background task and replies through <c>SendVoiceResponseAsync</c> with a result or an error message.</summary>
     private void HandleScreenRequest(JsonElement message)
     {
         var id = message.GetProperty("id").GetString()!;

@@ -4,6 +4,9 @@ using System.Text.Json;
 
 namespace MyDot;
 
+// Main window: conversation, dictation, task list, settings dialogs, tray, runtime bridge messages and shutdown.
+// Related functionality lives in the MainForm.Listening, .Control and .Screen partial files.
+/// <summary>The application's main window. It owns the runtime bridge, local speech, conversation history, tray icon and hotkeys; UI state is touched only on the UI thread (use <c>OnUi</c> from other threads).</summary>
 internal sealed partial class MainForm : Form
 {
     private readonly string root;
@@ -246,6 +249,7 @@ internal sealed partial class MainForm : Form
         WindowPreferences.Apply(this, root);
     }
 
+    // Builds the tabbed window layout (conversation, request box, workers, settings controls).
     private void BuildLayout()
     {
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(16), Tag = "page" };
@@ -421,12 +425,14 @@ internal sealed partial class MainForm : Form
     {
         AppTheme.Apply(control);
     }
+    // Runs the action on the UI thread (posted if called from another thread); ignored once the form is disposed.
     private void OnUi(Action action, [System.Runtime.CompilerServices.CallerMemberName] string caller = "")
     {
         if (IsDisposed || Disposing) return;
         if (InvokeRequired) { try { BeginInvoke(() => { using var _ = Telemetry.Op("ui:" + caller); action(); }); } catch (InvalidOperationException) { } }
         else { using var _ = Telemetry.Op("ui:" + caller); action(); }
     }
+    // Adds a conversation entry and re-renders; returns false for blank text or a duplicate id.
     private bool Append(string who, string text, string? id = null, DateTimeOffset? timestamp = null)
     {
         if (string.IsNullOrWhiteSpace(text)) return false;
@@ -448,6 +454,7 @@ internal sealed partial class MainForm : Form
     // (a repeat render or a pure append); indexing starts[common] then crashed startup in 0.15.4 and 0.15.6.
     internal static int IncrementalCut(IReadOnlyList<int> starts, int common, int textLength) =>
         common >= 0 && common < starts.Count ? Math.Min(starts[common], textLength) : textLength;
+    // Rebuilds the Conversation tab from history (showing the latest RenderPage items, more on request), redrawing only from the first changed item.
     private void RenderHistory(bool jumpToLatest = false)
     {
         using var _ = Telemetry.Op("render-conversation");
@@ -628,6 +635,7 @@ internal sealed partial class MainForm : Form
         expandedEntries.Clear();
         RenderHistory();
     }
+    // Toggles a collapsed entry (or loads earlier items) when its toggle text is clicked; ignored while text is selected.
     private void ConversationClicked(MouseEventArgs e)
     {
         if (conversation.SelectionLength > 0) return;
@@ -643,6 +651,7 @@ internal sealed partial class MainForm : Form
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+    /// <summary>Brings the window to the front from any thread (used by the single-instance activation).</summary>
     internal void Reveal() => OnUi(ShowWindow);
     private void ShowWindow()
     {
@@ -652,6 +661,7 @@ internal sealed partial class MainForm : Form
         SaveHealth();
     }
 
+    // Starts or stops the dictation microphone (stopping submits or inserts the text per the auto-send setting).
     private async Task ToggleAsync()
     {
         if (exiting || transitioning || preparingSpeech) return;
@@ -697,6 +707,7 @@ internal sealed partial class MainForm : Form
         finally { transitioning = false; UpdateSpeechControls(); SaveHealth(); }
     }
 
+    // Closes the dictation microphone and transcribes the recording; submit=false cancels the utterance.
     private async Task StopRecordingAsync(bool submit)
     {
         if (!submit) utterance?.Cancel();
@@ -768,6 +779,7 @@ internal sealed partial class MainForm : Form
     private static object[] AttachmentPayload(IEnumerable<PasteItem>? items) =>
         (items ?? Enumerable.Empty<PasteItem>()).Select(i => (object)new { path = i.Path, kind = i.Kind, description = i.Description, reference = i.Reference }).ToArray();
 
+    // Pastes clipboard content: text into the request box, other payloads as staged attachment chips (see ClipboardInbox).
     private void PasteClipboard()
     {
         var result = ClipboardInbox.Capture(root, staged);
@@ -803,6 +815,7 @@ internal sealed partial class MainForm : Form
         chips.Controls.Add(chip);
     }
 
+    // Queues the request box text and staged attachments durably, then sends them to the runtime; refuses while the runtime is not ready.
     private async Task SubmitAsync()
     {
         var text = request.Text.Trim();
@@ -862,6 +875,7 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    // Enables or disables dictation controls according to whether the mic or speech engine is busy.
     private void UpdateSpeechControls()
     {
         var busy = exiting || preparingSpeech || transitioning || transcribing;
@@ -870,6 +884,7 @@ internal sealed partial class MainForm : Form
         listening?.Reconcile(false);
     }
 
+    // Dispatches a message from the runtime bridge by its type (ready, history, accepted, task updates, tool requests, updates...); runs on the UI thread.
     private void Receive(JsonElement message)
     {
         var type = message.GetProperty("type").GetString();
@@ -999,6 +1014,7 @@ internal sealed partial class MainForm : Form
         updateStatus.Text = line.Length == 0 ? "" : "Update: " + (line.Length > 110 ? line[..110] + "..." : line);
         if (line.StartsWith("Release validation failed", StringComparison.Ordinal)) Append("Software update", line);
     }
+    // Records a "Updated to vX" notice (or a pending rollback/safety notice) after a relaunch, tracking the last seen version in data.
     private void AnnounceUpdatedVersion()
     {
         var version = Application.ProductVersion.Split('+')[0];
@@ -1013,6 +1029,7 @@ internal sealed partial class MainForm : Form
         }
         catch (IOException) { }
     }
+    // After confirmation, restores the previous known-good version via UpdateSafety and exits so it can relaunch.
     private async Task RollBackAsync()
     {
         if (exiting || installingUpdate) return;
@@ -1032,6 +1049,7 @@ internal sealed partial class MainForm : Form
         }
         catch (Exception e) { installingUpdate = false; Append("Software update", $"Rollback was not started: {e.Message}"); }
     }
+    // Installs a staged update only when idle (no dictation, pending requests or active workers), then exits so it can relaunch; waits otherwise.
     private async Task InstallUpdateAsync(string manifest)
     {
         if (exiting || installingUpdate) return;
@@ -1066,6 +1084,7 @@ internal sealed partial class MainForm : Form
         finally { installingUpdate = false; waitingUpdate = null; }
     }
 
+    // Strips a leading "Title:" label and extra whitespace from a model-generated task title.
     private static string CleanTitle(string value)
     {
         var flat = System.Text.RegularExpressions.Regex.Replace(value.ReplaceLineEndings(" "), @"\s+", " ").Trim();
@@ -1081,6 +1100,7 @@ internal sealed partial class MainForm : Form
         var floor = TextRenderer.MeasureText(new string('W', 38), tasks.Font).Width;
         tasks.Columns[0].Width = Math.Max(floor, tasks.ClientSize.Width - tasks.Columns[1].Width - tasks.Columns[2].Width - scrollbar - 4);
     }
+    // Rebuilds the Workers list from the cached task data, keeping the selection where possible.
     private void RebuildTaskList()
     {
         var keep = SelectedId();
@@ -1306,6 +1326,7 @@ internal sealed partial class MainForm : Form
         dialog.ShowDialog(this);
     }
 
+    // Handles supervisor voice tool requests (voice state and settings changes) and answers with a voice-response message.
     private void HandleVoiceRequest(JsonElement message)
     {
         var id = message.GetProperty("id").GetString()!;
@@ -1360,6 +1381,7 @@ internal sealed partial class MainForm : Form
         _ = SendVoiceResponseAsync(id, result, error);
     }
 
+    // Sends the result or error for a runtime tool request (voice, listening, screen, control) back over the runtime bridge.
     private async Task SendVoiceResponseAsync(string id, object? result, string? error)
     {
         try { await runtime.SendAsync(new { type = "voice-response", id, result, error }); }
@@ -1509,6 +1531,7 @@ internal sealed partial class MainForm : Form
         catch (Exception e) { Append("Settings", e.Message); return; }
         await RestartRuntimeAsync();
     }
+    // Going private/closing dictation on lock, logoff or disconnect; listening may resume on unlock or reconnect.
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
     {
         if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
@@ -1519,6 +1542,7 @@ internal sealed partial class MainForm : Form
         else if (e.Reason is SessionSwitchReason.SessionUnlock or SessionSwitchReason.SessionLogon or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect)
             listening.SetSystemPrivate("session locked", false);
     }
+    // Same as OnSessionSwitch for sleep (suspend) and wake (resume).
     private void OnPower(object sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode == PowerModes.Suspend)
@@ -1528,6 +1552,7 @@ internal sealed partial class MainForm : Form
         }
         else if (e.Mode == PowerModes.Resume) listening.SetSystemPrivate("sleeping", false);
     }
+    // Writes data\app-status.json (process, mic, speech, listening, window state; no conversation text) and reports build health once.
     private void SaveHealth()
     {
         if (exiting) return;
@@ -1561,6 +1586,7 @@ internal sealed partial class MainForm : Form
         catch (IOException) { }
     }
     private void Exit() { exiting = true; Close(); }
+    /// <summary>Immediately closes the dictation and listening microphones and discards the recording; safe to call from any thread (used on unhandled errors).</summary>
     internal void EmergencyCloseMicrophone()
     {
         recorder.Dispose();
@@ -1581,6 +1607,7 @@ internal sealed partial class MainForm : Form
             SaveHealth();
         });
     }
+    // A user close only minimizes; a real exit saves the window placement, stops hotkeys, timers, voice, microphone and runtime, flushes writes, then closes.
     private async void OnClosing(object? sender, FormClosingEventArgs e)
     {
         if (shutdownComplete) return;

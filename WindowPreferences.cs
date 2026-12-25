@@ -2,12 +2,16 @@ using System.Text.Json;
 
 namespace MyDot;
 
+// Persists and restores the main window's position, size and maximized state (data/window-settings.json).
+/// <summary>Saved window bounds in screen pixels plus whether the window was maximized.</summary>
 internal sealed record WindowPlacement(int X, int Y, int Width, int Height, bool Maximized);
 
+/// <summary>Loads, applies, saves and reveals the main window placement.</summary>
 internal static class WindowPreferences
 {
     private static string SettingsPath(string root) => Path.Combine(root, "data", "window-settings.json");
 
+    /// <summary>Returns the saved placement, or null if missing, unreadable or outside the sane size range (400x300 to 20000).</summary>
     internal static WindowPlacement? Load(string root)
     {
         try
@@ -18,6 +22,7 @@ internal static class WindowPreferences
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
+    /// <summary>Applies the saved placement to the form, clamped to the working area of the screen it was on; no-op without a saved value.</summary>
     internal static void Apply(Form form, string root)
     {
         var saved = Load(root);
@@ -32,6 +37,8 @@ internal static class WindowPreferences
         if (saved.Maximized) form.WindowState = FormWindowState.Maximized;
     }
 
+    /// <summary>Writes the placement atomically (temp file then move), using restore bounds when not in the normal state; IO failures are ignored.</summary>
+    /// <param name="restoreState">The state to treat as the pre-minimize state, so a minimized window that was maximized is saved as maximized.</param>
     internal static void Save(string root, Form form, FormWindowState restoreState)
     {
         var bounds = form.WindowState == FormWindowState.Normal ? form.Bounds : form.RestoreBounds;
@@ -48,6 +55,7 @@ internal static class WindowPreferences
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>Shows, un-minimizes (back to maximized or normal per <paramref name="restoreState"/>) and activates the form.</summary>
     internal static void Reveal(Form form, FormWindowState restoreState)
     {
         if (!form.Visible) form.Show();

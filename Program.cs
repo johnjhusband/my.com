@@ -1,5 +1,7 @@
 namespace MyDot;
 
+// Application entry point: command-line diagnostics modes, single-instance guard and the main window startup.
+/// <summary>Process entry point and diagnostic command-line modes.</summary>
 internal static class Program
 {
     // Synthesizes silently (volume 0) to prove the offline voice pipeline works; writes data\voice-check.json.
@@ -85,6 +87,7 @@ internal static class Program
         return failed || report.Count == 0 ? 1 : 0;
     }
 
+    /// <summary>Runs a headless diagnostic mode (--self-test, --voice-*, --speech-check, etc.) if requested, otherwise enforces a single instance and runs <see cref="MainForm"/> on the STA thread. Returns the process exit code.</summary>
     [STAThread]
     private static int Main(string[] args)
     {
