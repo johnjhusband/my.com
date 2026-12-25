@@ -1,3 +1,4 @@
+// Optional text-to-speech engines: Edge online voices (edge-tts helper) and the local Chatterbox server process.
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -5,13 +6,17 @@ using System.Threading.Channels;
 
 namespace MyDot;
 
+/// <summary>An Edge online neural voice; <c>ShortName</c> is the service voice name.</summary>
 internal sealed record EdgeVoice(string Id, string Name, string Language, bool Male, string ShortName);
 
 // Microsoft Edge Read Aloud neural voices through the community edge-tts package (unofficial, no key).
 // Used ONLY for spoken replies; the reply text is the only thing sent. Python lives in data\tts\edge-venv.
+/// <summary>Catalog and helper-script plumbing for Edge online voices; these send reply text to Microsoft.</summary>
 internal static class EdgeCatalog
 {
+    /// <summary>Voice id prefix identifying Edge voices.</summary>
     public const string Prefix = "edge:";
+    /// <summary>Label suffix shown on every Edge voice to flag that text leaves the machine.</summary>
     public const string OnlineTag = "Online (sends reply text to Microsoft)";
 
     private static readonly EdgeVoice[] Known =
@@ -27,19 +32,25 @@ internal static class EdgeCatalog
     private static EdgeVoice Make(string shortName, string first, string description, string language, bool male) =>
         new(Prefix + shortName, $"{first} - {description} ({OnlineTag})", language, male, shortName);
 
+    /// <summary>True if the voice id belongs to an online Edge voice.</summary>
     public static bool IsOnline(string id) => id.StartsWith(Prefix, StringComparison.Ordinal);
+    /// <summary>Path of the Python interpreter in the Edge helper's virtual environment.</summary>
     public static string PythonPath(string root) => Path.Combine(root, "data", "tts", "edge-venv", "Scripts", "python.exe");
+    /// <summary>Path of the edge-tts helper script.</summary>
     public static string ScriptPath(string root) => Path.Combine(root, "runtime", "edge_tts_speak.py");
 
+    /// <summary>Returns the Edge voices only when the helper's Python and script are installed; otherwise empty.</summary>
     public static IReadOnlyList<EdgeVoice> Discover(string root) =>
         File.Exists(PythonPath(root)) && File.Exists(ScriptPath(root)) ? Known : Array.Empty<EdgeVoice>();
 
+    /// <summary>Builds helper script arguments; speed 1.0 is normal and is converted to a percent rate clamped to -50..+100.</summary>
     public static IReadOnlyList<string> Arguments(string root, EdgeVoice voice, double speed, string outFile) => new[]
     {
         ScriptPath(root), "--voice", voice.ShortName, "--rate",
         Math.Clamp((int)Math.Round((speed - 1.0) * 100), -50, 100).ToString(System.Globalization.CultureInfo.InvariantCulture), "--out", outFile,
     };
 
+    /// <summary>Converts the helper's exit code (2 offline, 3 rejected, other failed) and last "KIND: message" stderr line into a user-facing message.</summary>
     // Turns the helper script's exit code and "KIND: message" stderr line into a clear message.
     public static string Classify(int exitCode, string stderr)
     {
@@ -55,11 +66,14 @@ internal static class EdgeCatalog
     }
 }
 
+/// <summary>A local Chatterbox voice preset; <c>Exaggeration</c> and <c>Cfg</c> are passed to the model.</summary>
 internal sealed record ChatterboxVoice(string Id, string Name, string Language, bool Male, double Exaggeration, double Cfg);
 
 // Chatterbox (Resemble AI, MIT): local GPU expressive TTS in data\tts\venv, served by runtime\expressive_tts_server.py on demand.
+/// <summary>Catalog and paths for the local Chatterbox expressive voices.</summary>
 internal static class ExpressiveCatalog
 {
+    /// <summary>Voice id prefix identifying Chatterbox voices.</summary>
     public const string Prefix = "chatterbox:";
 
     private static readonly ChatterboxVoice[] Known =
@@ -68,21 +82,27 @@ internal static class ExpressiveCatalog
         new(Prefix + "animated", "Chatterbox Animated - local, more emotional delivery, needs ~45 s to warm up first (GPU)", "en-US", false, 0.8, 0.3),
     };
 
+    /// <summary>Path of the Python interpreter in the Chatterbox virtual environment.</summary>
     public static string PythonPath(string root) => Path.Combine(root, "data", "tts", "venv", "Scripts", "python.exe");
+    /// <summary>Path of the Chatterbox server script.</summary>
     public static string ScriptPath(string root) => Path.Combine(root, "runtime", "expressive_tts_server.py");
+    /// <summary>Hugging Face cache folder used by the server (it runs offline).</summary>
     public static string HfHome(string root) => Path.Combine(root, "data", "tts", "hf");
 
+    /// <summary>True when the Chatterbox model weights are already in the local cache.</summary>
     public static bool ModelPresent(string root)
     {
         var snapshots = Path.Combine(HfHome(root), "hub", "models--ResembleAI--chatterbox", "snapshots");
         return Directory.Exists(snapshots) && Directory.EnumerateDirectories(snapshots).Any(d => File.Exists(Path.Combine(d, "t3_cfg.safetensors")) && File.Exists(Path.Combine(d, "s3gen.safetensors")));
     }
 
+    /// <summary>Returns the Chatterbox voices only when Python, the script and the model are all present; otherwise empty.</summary>
     public static IReadOnlyList<ChatterboxVoice> Discover(string root) =>
         File.Exists(PythonPath(root)) && File.Exists(ScriptPath(root)) && ModelPresent(root) ? Known : Array.Empty<ChatterboxVoice>();
 }
 
 // Long-lived Chatterbox process so the model stays warm; started on demand, stopped after idle and on exit.
+/// <summary>Manages the Chatterbox server process and streams synthesized sentence WAV files from it; safe to call from multiple threads.</summary>
 internal sealed class ExpressiveServer : IDisposable
 {
     private readonly string root;
@@ -93,6 +113,7 @@ internal sealed class ExpressiveServer : IDisposable
     private TaskCompletionSource ready = NewReady();
     private DateTime lastUse = DateTime.UtcNow;
     private readonly System.Threading.Timer idle;
+    /// <summary>How long the server may sit unused (with no requests) before it is shut down.</summary>
     public static readonly TimeSpan IdleLimit = TimeSpan.FromMinutes(15);
 
     public ExpressiveServer(string root)
@@ -103,8 +124,10 @@ internal sealed class ExpressiveServer : IDisposable
 
     private static TaskCompletionSource NewReady() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>True when the process is running and has reported that the model is loaded.</summary>
     public bool IsReady { get { lock (gate) return process is { HasExited: false } && ready.Task.IsCompletedSuccessfully; } }
 
+    /// <summary>Starts the server process if it is not running (no-op otherwise) and refreshes its idle timer; throws if it cannot start.</summary>
     public void EnsureStarted()
     {
         lock (gate)
@@ -173,6 +196,7 @@ internal sealed class ExpressiveServer : IDisposable
         foreach (var channel in pending) channel.Writer.TryComplete(failure);
     }
 
+    /// <summary>Waits until the server reports ready; throws TimeoutException on timeout or InvalidOperationException if the process exits first.</summary>
     public async Task WaitReadyAsync(TimeSpan timeout, CancellationToken token)
     {
         Task wait;
@@ -188,7 +212,7 @@ internal sealed class ExpressiveServer : IDisposable
         catch (Exception) { /* engine is going away */ }
     }
 
-    // Yields one WAV path per sentence as soon as it is ready. A stalled engine raises TimeoutException.
+    /// <summary>Yields one temporary WAV path per sentence as soon as it is ready; throws TimeoutException if no chunk arrives within <paramref name="chunkTimeout"/>. Cancelling asks the server to stop the request.</summary>
     public async IAsyncEnumerable<string> SynthesizeAsync(string text, double exaggeration, double cfg, TimeSpan chunkTimeout, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
     {
         var id = Guid.NewGuid().ToString("N");
@@ -234,6 +258,7 @@ internal sealed class ExpressiveServer : IDisposable
         if (stop) Shutdown();
     }
 
+    /// <summary>Asks the process to exit, killing it after 2 s; it can be started again later.</summary>
     public void Shutdown()
     {
         Process? p;
@@ -244,5 +269,6 @@ internal sealed class ExpressiveServer : IDisposable
         try { p.Dispose(); } catch (Exception) { }
     }
 
+    /// <summary>Stops the idle timer and shuts the process down.</summary>
     public void Dispose() { idle.Dispose(); Shutdown(); }
 }

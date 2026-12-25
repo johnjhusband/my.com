@@ -1,3 +1,5 @@
+// Command-line speech check: transcribes synthetic (SAPI) audio with the chosen Whisper profile(s) and writes data\speech-check.json.
+// Never opens the microphone.
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -6,8 +8,10 @@ using NAudio.Wave.SampleProviders;
 
 namespace MyDot;
 
+/// <summary>Self-check harness that verifies speech recognition end to end using generated audio.</summary>
 internal static class SpeechChecks
 {
+    /// <summary>Runs the check and returns 0 on success, 1 on failure; supports <c>--speech-option &lt;id&gt;</c> and <c>--all-speech</c>.</summary>
     public static async Task<int> RunAsync(string root, string[] args)
     {
         var prefix = Path.Combine(root, "data", $"speech-check-{Environment.ProcessId}");

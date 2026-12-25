@@ -1,3 +1,5 @@
+// Microphone capture into memory (AudioRecorder) and local Whisper transcription (LocalSpeech).
+// Audio stays on this machine; models run through Foundry Local or Whisper.net on CPU.
 using Microsoft.AI.Foundry.Local;
 using Microsoft.Extensions.Logging.Abstractions;
 using NAudio.Wave;
@@ -6,6 +8,7 @@ using Whisper.net;
 
 namespace MyDot;
 
+/// <summary>Records microphone audio into an in-memory WAV buffer; all state is guarded by an internal lock so callbacks and callers may be on different threads.</summary>
 internal sealed class AudioRecorder : IDisposable
 {
     private readonly object gate = new();
@@ -17,16 +20,23 @@ internal sealed class AudioRecorder : IDisposable
     private bool closing;
     private float signalLevel;
     private readonly Func<IMicrophoneEndpoint> createEndpoint;
+    /// <summary>Raised when recording stops without a stop request (for example the device was removed); carries the error, if any.</summary>
     public event Action<Exception?>? UnexpectedStop;
+    /// <summary>True while a microphone endpoint is open or still being closed.</summary>
     public bool IsOpen { get { lock (gate) return endpoint != null || closing; } }
+    /// <summary>Friendly name of the open microphone, or null when closed.</summary>
     public string? DeviceName { get { lock (gate) return endpoint?.Name; } }
+    /// <summary>Peak amplitude (0..1) of the most recent audio buffer; 0 when closed.</summary>
     public float SignalLevel { get { lock (gate) return signalLevel; } }
+    /// <summary>Number of times Windows lowered the input level and it was reset to 100% during this recording.</summary>
     public int GainCorrections { get; private set; }
+    /// <param name="createEndpoint">Optional endpoint factory (used by tests); defaults to the default Windows capture device.</param>
     public AudioRecorder(Func<IMicrophoneEndpoint>? createEndpoint = null)
     {
         this.createEndpoint = createEndpoint ?? (() => new MicrophoneEndpoint());
     }
 
+    /// <summary>Opens the microphone, forces its input level to 100% and begins buffering audio; throws if already open or the mic is muted.</summary>
     public void Start()
     {
         var starting = false;
@@ -71,6 +81,7 @@ internal sealed class AudioRecorder : IDisposable
         catch { if (starting) CloseCore(); throw; }
     }
 
+    /// <summary>Re-asserts the Windows input level at 100% (counting a correction if it had drifted); throws IOException if the mic is muted or the level will not stick.</summary>
     public void MaintainInputLevel(bool force = false)
     {
         lock (gate)
@@ -86,6 +97,7 @@ internal sealed class AudioRecorder : IDisposable
         }
     }
 
+    /// <summary>Stops recording (waiting up to 5 s), closes the device and returns the captured audio as WAV bytes; empty if nothing was open.</summary>
     public async Task<byte[]> StopAsync()
     {
         Task completion;
@@ -138,6 +150,7 @@ internal sealed class AudioRecorder : IDisposable
     public void Dispose() => CloseCore();
 }
 
+/// <summary>Local English speech-to-text using Whisper: Foundry Local models or on-disk ggml models via Whisper.net. Loading and transcription are serialized; the model can be unloaded when idle and reloaded on demand.</summary>
 internal sealed class LocalSpeech : IAsyncDisposable
 {
     private readonly string root;
@@ -149,10 +162,13 @@ internal sealed class LocalSpeech : IAsyncDisposable
     private bool managerCreated;
     private SpeechProfile? reloadProfile;
     private long lastUsedTicks = DateTime.UtcNow.Ticks;
+    /// <summary>True when a model is loaded in memory.</summary>
     public bool Ready => activeProfile != null;
+    /// <summary>The loaded profile, or null when nothing is loaded.</summary>
     public SpeechProfile? ActiveProfile => activeProfile;
     // True when the model is not in memory but will be loaded on demand (after an idle unload, or deferred at startup).
     public bool CanReload => activeProfile == null && reloadProfile != null;
+    /// <summary>UTC time of the last load or transcription; used for idle-unload decisions.</summary>
     public DateTime LastUsedUtc => new(Interlocked.Read(ref lastUsedTicks), DateTimeKind.Utc);
     public LocalSpeech(string root) { this.root = root; }
 
@@ -184,6 +200,7 @@ internal sealed class LocalSpeech : IAsyncDisposable
         finally { gate.Release(); }
     }
 
+    /// <summary>Loads the given profile (or the saved one), replacing any other loaded model; downloads it first if needed and reports status through <paramref name="progress"/>.</summary>
     public async Task InitializeAsync(Action<string> progress, CancellationToken token, SpeechProfile? profile = null)
     {
         await gate.WaitAsync(token);
@@ -250,6 +267,8 @@ internal sealed class LocalSpeech : IAsyncDisposable
 
     private bool promptRejected;
 
+    /// <summary>Transcribes a WAV file to text, reloading the model first if it was idle-unloaded; returns an empty string for silent audio.</summary>
+    /// <param name="hint">Optional vocabulary prompt for Foundry models; dropped automatically if the runtime rejects it.</param>
     public async Task<string> TranscribeAsync(string path, CancellationToken token, string? hint = null)
     {
         // After an idle unload the model is brought back here, so a recording made meanwhile is transcribed once it has loaded.
@@ -307,6 +326,7 @@ internal sealed class LocalSpeech : IAsyncDisposable
         return text.ToString().Trim();
     }
 
+    /// <summary>Unloads the model and releases resources, waiting for any in-flight work.</summary>
     public async ValueTask DisposeAsync()
     {
         await gate.WaitAsync();
@@ -323,6 +343,7 @@ internal sealed class LocalSpeech : IAsyncDisposable
         if (model != null) { await model.UnloadAsync(); model = null; }
     }
 
+    /// <summary>True if the audio file contains any sample above a tiny noise floor (i.e. is not pure digital silence).</summary>
     internal static bool HasSignal(string path)
     {
         using var audio = new AudioFileReader(path);

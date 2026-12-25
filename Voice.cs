@@ -1,3 +1,4 @@
+// Text-to-speech core: voice settings, reply-text cleanup, voice selection, Piper/Kokoro catalogs, the speaking engine and its queue controller.
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -7,23 +8,32 @@ using Windows.Media.SpeechSynthesis;
 
 namespace MyDot;
 
+/// <summary>A selectable voice; <c>Id</c> is prefixed by its engine (piper:, kokoro:, edge:, chatterbox:) or is a Windows voice id.</summary>
 internal sealed record VoiceChoice(string Id, string Name, string Language, bool Male);
 
+/// <summary>Scales synthesis timeouts so slow machines finish a chunk instead of falling back.</summary>
 internal static class VoiceTimeouts
 {
+    /// <summary>When true (default), timeouts are tripled; mirrors the FavorCompleteness setting.</summary>
     public static volatile bool Favor = true;
+    /// <summary>Converts a base timeout in seconds to a TimeSpan, tripled while <see cref="Favor"/> is set.</summary>
     public static TimeSpan Of(double seconds) => TimeSpan.FromSeconds(seconds * (Favor ? 3 : 1));
 }
 
 // Per-chunk counts only (never the spoken text): words in, audio seconds out, words the lexicon had to derive or could not speak.
+/// <summary>Appends per-chunk diagnostics to data\voice-trace.jsonl when <see cref="Root"/> is set; the file is trimmed to the last 500 lines past about 300 KB.</summary>
 internal static class VoiceTrace
 {
+    /// <summary>App root folder; tracing is off while null.</summary>
     public static string? Root;
     private static readonly object Gate = new();
 
     // Normal speech runs about 2-4 words per second; far fewer suggests dropped words.
     internal static bool Suspicious(int words, double seconds) => words >= 4 && seconds > 0 && words / seconds > 6.5;
 
+    /// <summary>Records one synthesized chunk (counts only, never text); failures are swallowed.</summary>
+    /// <param name="derived">Words whose pronunciation was derived rather than found in the lexicon.</param>
+    /// <param name="unresolved">Words that could not be pronounced.</param>
     public static void Chunk(string engine, int words, double audioSeconds, int derived, int unresolved)
     {
         var root = Root; if (root == null) return;
@@ -43,30 +53,45 @@ internal static class VoiceTrace
     }
 }
 
+/// <summary>User-adjustable spoken-reply settings, persisted to data\voice-settings.json.</summary>
 internal sealed class VoiceSettings
 {
+    /// <summary>Whether replies are spoken aloud.</summary>
     public bool Enabled { get; set; } = true;
+    /// <summary>Id of the chosen voice, or null to pick the best available automatically.</summary>
     public string? VoiceId { get; set; }
+    /// <summary>Speaking speed multiplier (1.0 is normal); loaded values are clamped to 0.5-1.8.</summary>
     public double Speed { get; set; } = 0.95;
+    /// <summary>Playback volume from 0 to 1; loaded values are clamped to that range.</summary>
     public double Volume { get; set; } = 0.9;
     // Global "stop speaking" hotkey (Win32 modifiers: Alt=1, Ctrl=2, Shift=4). Default Ctrl+Alt+S.
+    /// <summary>Win32 modifier mask (Alt=1, Ctrl=2, Shift=4) of the global stop-speaking hotkey.</summary>
     public uint StopModifiers { get; set; } = 3;
+    /// <summary>Virtual key of the stop-speaking hotkey.</summary>
     public uint StopKey { get; set; } = (uint)Keys.S;
+    /// <summary>Display text of the stop-speaking hotkey.</summary>
     public string StopShortcut { get; set; } = "Ctrl+Alt+S";
     // Online (Microsoft Edge) voices send the reply text to Microsoft; off unless the user turns it on.
+    /// <summary>Allows Edge online voices, which send reply text to Microsoft; off by default.</summary>
     public bool AllowOnline { get; set; }
     // Speak the greeting once at each real app start (default ON); allowed even when spoken replies are off.
+    /// <summary>Whether the greeting is spoken at app start, even when spoken replies are off.</summary>
     public bool GreetAtStartup { get; set; } = true;
     // Favor completeness over latency: synthesis timeouts are tripled so a slow machine finishes a chunk instead of falling back.
+    /// <summary>Triples synthesis timeouts so slow machines finish a chunk instead of falling back (see <see cref="VoiceTimeouts"/>).</summary>
     public bool FavorCompleteness { get; set; } = true;
     // Files written before version 2 may pin a robotic Windows voice chosen by default; they re-pick the best voice once.
+    /// <summary>Settings schema version; files older than <see cref="CurrentVersion"/> have their saved voice reset on load.</summary>
     public int Version { get; set; }
+    /// <summary>The settings version written by this build.</summary>
     public const int CurrentVersion = 3;
 
+    /// <summary>Returns a shallow copy.</summary>
     public VoiceSettings Copy() => (VoiceSettings)MemberwiseClone();
 
     private static string PathFor(string root) => Path.Combine(root, "data", "voice-settings.json");
 
+    /// <summary>Loads and sanitizes the saved settings; returns defaults if the file is missing or unreadable.</summary>
     public static VoiceSettings Load(string root)
     {
         try
@@ -83,6 +108,7 @@ internal sealed class VoiceSettings
         catch { return new(); }
     }
 
+    /// <summary>Writes the settings (stamped with the current version) to the data folder.</summary>
     public void Save(string root)
     {
         Version = CurrentVersion;
@@ -91,21 +117,29 @@ internal sealed class VoiceSettings
     }
 }
 
+/// <summary>The spoken startup greeting and the rule for when to repeat it.</summary>
 internal static class VoiceGreeting
 {
+    /// <summary>Greeting text as shown on screen.</summary>
     public static string Text => $"Hi, I'm {Edition.Current.AssistantName}. Would you like me to take notes?";
     // Spoken form only: the voice says "Court Anna" so that the name is pronounced and later recognized as the wake name.
+    /// <summary>Greeting text as spoken, using the pronounceable assistant name.</summary>
     public static string SpokenText => $"Hi, I'm {Edition.Current.SpokenName}. Would you like me to take notes?";
+    /// <summary>Minimum time between spoken greetings.</summary>
     public static readonly TimeSpan MinimumGap = TimeSpan.FromSeconds(60);
     // A relaunch loop must not repeat the greeting; a real start or an update relaunch is always far apart.
+    /// <summary>True when greeting at startup is enabled and the last greeting is absent or at least <see cref="MinimumGap"/> old.</summary>
     public static bool ShouldGreet(VoiceSettings settings, DateTimeOffset? lastGreeted, DateTimeOffset now) =>
         settings.GreetAtStartup && (lastGreeted is null || now - lastGreeted.Value >= MinimumGap);
 }
 
 // Turns a Markdown supervisor reply into a short, safe thing to say aloud.
+/// <summary>Converts Markdown replies into plain speakable text (secrets, IDs, links, paths, code and tables are removed or summarized) and splits it into chunks.</summary>
 internal static class VoiceText
 {
+    /// <summary>Target maximum characters of the first chunk (kept short so audio starts quickly).</summary>
     public const int FirstChunkChars = 180;
+    /// <summary>Target maximum characters of later chunks.</summary>
     public const int LaterChunkChars = 600;
 
     private static readonly Regex Guid = new(@"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", RegexOptions.Compiled);
@@ -140,6 +174,7 @@ internal static class VoiceText
 
     // Returns the COMPLETE reply as plain speakable prose, one paragraph or list item per line. Only code blocks and tables
     // cannot be spoken; when present, one short sentence says so.
+    /// <summary>Returns the whole reply as plain prose, one paragraph or list item per line, with secrets replaced by "a secret value"; code and tables are replaced by a note that they are on screen.</summary>
     public static string Clean(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return "";
@@ -193,6 +228,7 @@ internal static class VoiceText
     private static string Ordinal(int n) => n >= 1 && n < Ordinals.Length ? Ordinals[n] : $"Item {n}";
 
     // Splits cleaned text at sentence boundaries: a short first chunk so audio starts quickly, larger ones after.
+    /// <summary>Splits cleaned text into chunks at sentence boundaries (very long sentences at commas or spaces), using <paramref name="first"/> then <paramref name="later"/> as character limits.</summary>
     public static List<string> Chunks(string text, int first = FirstChunkChars, int later = LaterChunkChars)
     {
         var chunks = new List<string>();
@@ -266,21 +302,27 @@ internal static class VoiceText
 }
 
 // Stop-speaking input rules (pure, self-tested).
+/// <summary>Pure rules for the stop-speaking keys.</summary>
 internal static class StopSpeaking
 {
+    /// <summary>True for an unmodified Escape key press.</summary>
     public static bool IsStopKey(Keys key, bool control, bool alt, bool shift) => key == Keys.Escape && !control && !alt && !shift;
 
+    /// <summary>Formats a modifier mask and key as text such as "Ctrl+Alt+S".</summary>
     public static string Describe(uint modifiers, Keys key) =>
         string.Join("+", new[] { (modifiers & 2) != 0 ? "Ctrl" : null, (modifiers & 1) != 0 ? "Alt" : null, (modifiers & 4) != 0 ? "Shift" : null, key.ToString() }.Where(p => p != null));
 
     // Needs Ctrl or Alt so ordinary typing can never stop speech, and must not be a bare modifier key.
+    /// <summary>True when the hotkey includes Ctrl or Alt and is not just a modifier or Windows key.</summary>
     public static bool IsValidShortcut(uint modifiers, Keys key) =>
         (modifiers & 3) != 0 && key is not (Keys.None or Keys.ControlKey or Keys.ShiftKey or Keys.Menu or Keys.LWin or Keys.RWin);
 }
 
+/// <summary>Chooses the default voice from the available list.</summary>
 internal static class VoicePicker
 {
     // Natural/neural voices first, then a calm male English voice (David is deeper than Mark).
+    /// <summary>Returns the saved voice if still available, otherwise the highest-scoring one; null when the list is empty.</summary>
     public static VoiceChoice? Choose(IReadOnlyList<VoiceChoice> voices, string? savedId)
     {
         if (voices.Count == 0) return null;
@@ -288,6 +330,7 @@ internal static class VoicePicker
         return voices.OrderByDescending(Score).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).First();
     }
 
+    /// <summary>Ranks a voice for automatic selection (higher is better); online voices score -1000 so they are never chosen automatically.</summary>
     internal static int Score(VoiceChoice v)
     {
         // Online voices are never an automatic or gender-based choice; the user must pick one by name.
@@ -308,11 +351,14 @@ internal static class VoicePicker
     }
 }
 
+/// <summary>A Piper voice: <c>ModelPath</c> is the .onnx file and <c>SampleRate</c> its audio rate in Hz.</summary>
 internal sealed record PiperVoice(string Id, string Name, string Language, bool Male, string ModelPath, int SampleRate);
 
+/// <summary>A requested voice change; null members mean "leave unchanged". The adjust values are "slower"/"faster" and "louder"/"quieter".</summary>
 internal sealed record VoiceChange(string? Voice, string? Gender, double? Speed, string? SpeedAdjust, double? Volume, string? VolumeAdjust, bool? Enabled);
 
 // Pure helpers behind the supervisor's list_voices / set_voice / speak_sample tools (self-tested).
+/// <summary>Voice lookup and settings-change logic for the voice tools.</summary>
 internal static class VoiceCommands
 {
     private static readonly HashSet<string> Filler = new() { "the", "a", "voice", "use", "switch", "to", "please", "speak", "with", "in" };
@@ -328,6 +374,7 @@ internal static class VoiceCommands
     }
 
     // Loose name match: every word the user said must appear in the voice's name or id; best-ranked voice wins.
+    /// <summary>Finds a voice by exact id or by loose name match (all spoken words must appear in the name or id); the best-scoring match wins, null if none.</summary>
     public static VoiceChoice? Match(IReadOnlyList<VoiceChoice> voices, string? query)
     {
         if (string.IsNullOrWhiteSpace(query)) return null;
@@ -339,9 +386,11 @@ internal static class VoiceCommands
         return hits.OrderByDescending(VoicePicker.Score).FirstOrDefault();
     }
 
+    /// <summary>Best-scoring voice of the given gender ("male" or anything else for female), or null.</summary>
     public static VoiceChoice? BestOfGender(IReadOnlyList<VoiceChoice> voices, string gender) =>
         voices.Where(v => v.Male == gender.Equals("male", StringComparison.OrdinalIgnoreCase)).OrderByDescending(VoicePicker.Score).FirstOrDefault();
 
+    /// <summary>Short spoken name of a voice, without descriptions or vendor/"Desktop" decorations.</summary>
     public static string FirstName(VoiceChoice v)
     {
         var name = v.Name.Split(" - ")[0].Split('(')[0].Trim();
@@ -349,9 +398,12 @@ internal static class VoiceCommands
         return name.Length == 0 ? v.Name : name;
     }
 
+    /// <summary>Short sentence used to demonstrate a voice.</summary>
     public static string SampleText(VoiceChoice v) => $"Hello John, this is {FirstName(v)}. This is how I sound when I read your replies.";
 
     // Applies a requested change to a copy of the settings; throws ArgumentException (user-readable) for unknown voices.
+    /// <summary>Applies the change to a copy of the settings (speed clamped 0.5-1.8, volume 0-1, relative steps 0.15 and 0.1) and lists what changed; throws ArgumentException for unknown voices.</summary>
+    /// <param name="changes">Human-readable descriptions of each applied change.</param>
     public static VoiceSettings Apply(IReadOnlyList<VoiceChoice> voices, VoiceSettings current, VoiceChange change, out List<string> changes)
     {
         var next = current.Copy();
@@ -378,8 +430,10 @@ internal static class VoiceCommands
 }
 
 // Offline neural voices (Piper, MIT) kept under data\voices: engine\piper\piper.exe plus <name>.onnx and <name>.onnx.json.
+/// <summary>Discovers installed offline Piper voices and builds Piper command lines.</summary>
 internal static class PiperCatalog
 {
+    /// <summary>Voice id prefix identifying Piper voices.</summary>
     public const string Prefix = "piper:";
     private static readonly Dictionary<string, (string Name, bool Male)> Known = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -391,9 +445,12 @@ internal static class PiperCatalog
         ["en_US-kristin-medium"] = ("Kristin - US female (neural)", false),
     };
 
+    /// <summary>Folder under the app root that holds offline voice engines and models.</summary>
     public static string VoicesDir(string root) => Path.Combine(root, "data", "voices");
+    /// <summary>Path of piper.exe.</summary>
     public static string ExePath(string root) => Path.Combine(VoicesDir(root), "engine", "piper", "piper.exe");
 
+    /// <summary>Lists voices that have both a .onnx model and a valid .onnx.json config; empty if Piper is not installed.</summary>
     public static IReadOnlyList<PiperVoice> Discover(string root)
     {
         var dir = VoicesDir(root);
@@ -418,6 +475,7 @@ internal static class PiperCatalog
         return found.OrderBy(v => v.Id, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    /// <summary>Builds Piper arguments (length scale is 1/speed, speed clamped 0.5-2.0); writes raw audio to stdout when <paramref name="outputFile"/> is null.</summary>
     public static IReadOnlyList<string> Arguments(PiperVoice voice, double speed, string? outputFile)
     {
         var args = new List<string>
@@ -432,12 +490,16 @@ internal static class PiperCatalog
     }
 }
 
+/// <summary>A Kokoro voice; <c>Sid</c> is the model's speaker id and <c>British</c> selects the British lexicon.</summary>
 internal sealed record KokoroVoice(string Id, string Name, string Language, bool Male, int Sid, bool British);
 
 // Kokoro-82M (Apache-2.0) run through the sherpa-onnx offline TTS command line, all under data\voices.
+/// <summary>Discovers the installed Kokoro model and builds sherpa-onnx command lines.</summary>
 internal static class KokoroCatalog
 {
+    /// <summary>Voice id prefix identifying Kokoro voices.</summary>
     public const string Prefix = "kokoro:";
+    /// <summary>Id of the preferred default Kokoro voice.</summary>
     public const string DefaultId = "kokoro:af_heart";
 
     // Speaker ids are fixed by the kokoro-multi-lang-v1_0 model (id2speaker metadata).
@@ -452,10 +514,14 @@ internal static class KokoroCatalog
         new(Prefix + "bm_george", "George - British male (Kokoro)", "en-GB", true, 26, true),
     };
 
+    /// <summary>Path of the sherpa-onnx offline TTS executable.</summary>
     public static string ExePath(string root) => Path.Combine(PiperCatalog.VoicesDir(root), "engine", "sherpa", "sherpa-onnx-offline-tts.exe");
+    /// <summary>Folder holding the Kokoro model, voices, tokens and lexicons.</summary>
     public static string ModelDir(string root) => Path.Combine(PiperCatalog.VoicesDir(root), "kokoro");
+    /// <summary>Path of the US or British pronunciation lexicon.</summary>
     public static string Lexicon(string root, bool british) => Path.Combine(ModelDir(root), british ? "lexicon-gb-en.txt" : "lexicon-us-en.txt");
 
+    /// <summary>Returns the Kokoro voices only when the executable and all model files are present; otherwise empty.</summary>
     public static IReadOnlyList<KokoroVoice> Discover(string root)
     {
         var dir = ModelDir(root);
@@ -464,6 +530,7 @@ internal static class KokoroCatalog
         return Known;
     }
 
+    /// <summary>Builds sherpa-onnx arguments (length scale is 1/speed, speed clamped 0.5-2.0); <paramref name="extraLexicon"/> is appended to the lexicon list.</summary>
     public static IReadOnlyList<string> Arguments(string root, KokoroVoice voice, double speed, string wavPath, string text, string? extraLexicon)
     {
         var dir = ModelDir(root);
@@ -486,12 +553,17 @@ internal static class KokoroCatalog
 }
 
 // Makes text safe for the Kokoro lexicon: the engine silently drops digits and unknown words, so those are spelled out.
+/// <summary>Kokoro-ready text plus an optional temporary extra lexicon file; dispose to delete that file.</summary>
 internal sealed class KokoroText : IDisposable
 {
+    /// <summary>The normalized text to synthesize.</summary>
     public string Text { get; }
+    /// <summary>Temporary file of derived pronunciations, or null if none were needed.</summary>
     public string? LexiconFile { get; }
     // Words the lexicon lacked: how many got a derived pronunciation, and which (if any) could not be spoken at all.
+    /// <summary>Number of words that received a derived pronunciation.</summary>
     public int DerivedWords { get; private init; }
+    /// <summary>Words that could not be pronounced at all (the engine will drop them).</summary>
     public IReadOnlyList<string> Unresolved { get; private init; } = Array.Empty<string>();
     private KokoroText(string text, string? file) { Text = text; LexiconFile = file; }
     public void Dispose() { if (LexiconFile != null) try { File.Delete(LexiconFile); } catch (IOException) { /* temp file */ } }
@@ -501,6 +573,7 @@ internal sealed class KokoroText : IDisposable
     private static readonly string[] Tens = { "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety" };
     private static readonly string[] Scales = { "", " thousand", " million", " billion" };
 
+    /// <summary>Normalizes text for the voice's lexicon, writing any derived pronunciations to a temp file that <see cref="Dispose"/> removes.</summary>
     public static KokoroText Prepare(string root, KokoroVoice voice, string text)
     {
         var lexicon = LoadLexicon(KokoroCatalog.Lexicon(root, voice.British));
@@ -670,20 +743,29 @@ internal sealed class KokoroText : IDisposable
 }
 
 // Local speech: Kokoro and Piper neural voices first, Windows OneCore voices (WinRT, offline) as fallback; played through NAudio.
+/// <summary>Synthesizes and plays speech: Kokoro and Piper neural voices, optional Chatterbox/Edge voices, and Windows voices as fallback; audio is played through NAudio.</summary>
 internal sealed class VoiceEngine : IDisposable
 {
     private readonly string root;
+    /// <summary>Creates an engine rooted at the app folder.</summary>
     public VoiceEngine(string root) { this.root = root; }
 
+    /// <summary>Installed Piper voices.</summary>
     public IReadOnlyList<PiperVoice> PiperVoices() => PiperCatalog.Discover(root);
+    /// <summary>Installed Kokoro voices.</summary>
     public IReadOnlyList<KokoroVoice> KokoroVoices() => KokoroCatalog.Discover(root);
+    /// <summary>Edge online voices, if the helper is installed.</summary>
     public IReadOnlyList<EdgeVoice> EdgeVoices() => EdgeCatalog.Discover(root);
+    /// <summary>Installed Chatterbox voices.</summary>
     public IReadOnlyList<ChatterboxVoice> ChatterboxVoices() => ExpressiveCatalog.Discover(root);
     private ExpressiveServer? expressive;
     private ExpressiveServer Expressive => expressive ??= new ExpressiveServer(root);
+    /// <summary>Shuts down the Chatterbox server if it was started.</summary>
     public void Dispose() { expressive?.Dispose(); }
+    /// <summary>Starts the Chatterbox server in the background so it is warm when needed; no-op if no Chatterbox voice is installed.</summary>
     public void PrewarmChatterbox() { if (ChatterboxVoices().Count > 0) Expressive.EnsureStarted(); }
 
+    /// <summary>Every available voice: Kokoro, Piper, Chatterbox, Edge, then Windows voices.</summary>
     public IReadOnlyList<VoiceChoice> Voices()
     {
         var all = KokoroVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)).ToList();
@@ -705,6 +787,7 @@ internal sealed class VoiceEngine : IDisposable
 
     // Selected voice first (an online choice is skipped unless online voices are allowed). Fallback order: the expressive/online
     // engines fall back to Kokoro, then Piper (female first), then Windows voices; Kokoro falls back to Piper, then Windows.
+    /// <summary>Returns the ordered list of voices to try: the selected voice (online ones only if allowed), then fallbacks as described above.</summary>
     public static IReadOnlyList<VoiceChoice> Plan(IReadOnlyList<VoiceChoice> voices, string? savedId, bool allowOnline = false)
     {
         var primary = VoicePicker.Choose(voices, savedId);
@@ -722,6 +805,7 @@ internal sealed class VoiceEngine : IDisposable
     }
 
     // Tries each planned voice until one speaks. Cancellation is never treated as a failure.
+    /// <summary>Calls <paramref name="speakOne"/> for each planned voice until one succeeds, reporting a fallback through <paramref name="notice"/>; rethrows the first failure if all fail.</summary>
     public static async Task SpeakPlanAsync(IReadOnlyList<VoiceChoice> plan, Func<VoiceChoice, Task> speakOne, Action<string>? notice)
     {
         if (plan.Count == 0) throw new InvalidOperationException("No text-to-speech voice is installed.");
@@ -740,6 +824,8 @@ internal sealed class VoiceEngine : IDisposable
         throw first!;
     }
 
+    /// <summary>Speaks the text with the selected voice, falling back through the plan; online voices are used only when allowed in the settings.</summary>
+    /// <param name="interactive">When true (test voice, samples), Chatterbox is waited for while it warms up instead of falling back at once.</param>
     public async Task SpeakAsync(string text, VoiceSettings settings, CancellationToken token, Action<string>? notice = null, bool interactive = false)
     {
         var voices = Voices();
@@ -759,6 +845,7 @@ internal sealed class VoiceEngine : IDisposable
     }
 
     // Renders an Edge online voice to an MP3 file (also used by playback). Only the supplied text leaves the machine.
+    /// <summary>Renders text to an MP3 through the Edge helper process (75 s base timeout); throws TimeoutException, or InvalidOperationException with a classified message on failure.</summary>
     public async Task RenderEdgeAsync(EdgeVoice voice, string text, double speed, string mp3Path, CancellationToken token)
     {
         var exe = EdgeCatalog.PythonPath(root);
@@ -823,6 +910,7 @@ internal sealed class VoiceEngine : IDisposable
     }
 
     // Silent render of a Chatterbox voice for checks: returns per-sentence timing, nothing is played.
+    /// <summary>Renders text to per-sentence WAV files in <paramref name="folder"/> without playing them, returning for each the elapsed seconds since start and the audio length in seconds.</summary>
     public async Task<List<(double Elapsed, double Seconds)>> RenderChatterboxAsync(ChatterboxVoice voice, string text, string folder, CancellationToken token)
     {
         var server = Expressive;
@@ -842,6 +930,7 @@ internal sealed class VoiceEngine : IDisposable
     }
 
     // Renders a Kokoro voice to a WAV file with the same arguments used for playback (samples and checks).
+    /// <summary>Renders text to <paramref name="wavPath"/> with Kokoro and records a diagnostic trace; throws InvalidOperationException if the engine fails.</summary>
     public async Task RenderKokoroAsync(KokoroVoice voice, string text, double speed, string wavPath, CancellationToken token)
     {
         using var extra = KokoroText.Prepare(root, voice, text);
@@ -910,6 +999,7 @@ internal sealed class VoiceEngine : IDisposable
 
     // Speaks the chunks of one reply in order. With a Kokoro voice the next chunk is synthesized while the current one plays,
     // so long replies have no gaps; a pipeline failure falls back to the per-chunk path (and its voice fallback) for the rest.
+    /// <summary>Speaks the chunks of one reply in order, stopping when <paramref name="proceed"/> returns false.</summary>
     public async Task SpeakChunksAsync(IReadOnlyList<string> chunks, VoiceSettings settings, CancellationToken token, Action<string>? notice, Func<bool> proceed)
     {
         var done = 0;
@@ -952,6 +1042,7 @@ internal sealed class VoiceEngine : IDisposable
     }
 
     // Renders one voice to a WAV file with the same Piper arguments used for playback (samples and checks).
+    /// <summary>Renders text to <paramref name="wavPath"/> with Piper; throws InvalidOperationException if the engine fails.</summary>
     public async Task RenderPiperAsync(PiperVoice voice, string text, double speed, string wavPath, CancellationToken token)
     {
         using var process = StartPiper(voice, speed, wavPath);
@@ -1036,6 +1127,7 @@ internal sealed class VoiceEngine : IDisposable
 }
 
 // Queues cleaned replies and speaks them one at a time. Stop() is immediate.
+/// <summary>Queues cleaned replies and speaks them one at a time on a background task; <see cref="Stop"/> takes effect immediately. Replies are skipped while the microphone is in use.</summary>
 internal sealed class VoiceController
 {
     private readonly object gate = new();
@@ -1047,10 +1139,15 @@ internal sealed class VoiceController
     private bool pumping, reportedMissing, reportedFallback;
     private long stopEpoch;
 
+    /// <summary>Current settings; replaced by <see cref="Apply"/>.</summary>
     public VoiceSettings Settings { get; private set; }
+    /// <summary>True while a reply is queued or being spoken.</summary>
     public bool Speaking { get { lock (gate) return pumping || current != null; } }
+    /// <summary>Raised when speaking or settings state changes; may fire on a background thread.</summary>
     public event Action? StateChanged;
 
+    /// <param name="blocked">Returns true while speech must not start (microphone open or being transcribed).</param>
+    /// <param name="report">Receives user-visible notices such as fallbacks or missing voices.</param>
     public VoiceController(string root, Func<bool> blocked, Action<string> report)
     {
         Settings = VoiceSettings.Load(root);
@@ -1063,9 +1160,12 @@ internal sealed class VoiceController
     }
     private string Root { get; }
 
+    /// <summary>All available voices.</summary>
     public IReadOnlyList<VoiceChoice> Voices() => engine.Voices();
+    /// <summary>The voice that would be used for the current settings.</summary>
     public VoiceChoice? Selected() => VoicePicker.Choose(engine.Voices(), Settings.VoiceId);
 
+    /// <summary>Adopts and saves new settings; stops speech if disabled and prewarms Chatterbox if it is selected.</summary>
     public void Apply(VoiceSettings next)
     {
         Settings = next;
@@ -1077,6 +1177,7 @@ internal sealed class VoiceController
     }
 
     // Replies arriving while the microphone is open or being transcribed are not spoken (they stay on screen).
+    /// <summary>Cleans, chunks and queues a reply for speech; ignored when speech is off or blocked. At most two replies stay queued (oldest dropped).</summary>
     public void Enqueue(string reply)
     {
         if (!Settings.Enabled || blocked()) return;
@@ -1095,6 +1196,7 @@ internal sealed class VoiceController
     }
 
     // The user asked for the greeting, so it is spoken even when spoken replies are off; still never while the microphone is busy.
+    /// <summary>Queues the spoken greeting even if replies are off; returns false when blocked by the microphone.</summary>
     public bool EnqueueGreeting()
     {
         if (blocked()) return false;
@@ -1109,6 +1211,7 @@ internal sealed class VoiceController
         return true;
     }
 
+    /// <summary>Immediately cancels current speech and clears the queue.</summary>
     public void Stop()
     {
         CancellationTokenSource? active;
@@ -1117,14 +1220,17 @@ internal sealed class VoiceController
         StateChanged?.Invoke();
     }
 
+    /// <summary>The underlying engine.</summary>
     public VoiceEngine Engine => engine;
 
+    /// <summary>Stops any speech and speaks a short test phrase with the candidate settings, even if replies are off.</summary>
     public Task TestAsync(VoiceSettings candidate)
     {
         Stop();
         return SpeakOneAsync("Hello John. This is my voice. All systems are running.", candidate, report: true, interactive: true);
     }
 
+    /// <summary>Stops speech and releases the engine.</summary>
     public void Shutdown() { Stop(); engine.Dispose(); }
 
     private async Task Pump()
@@ -1154,6 +1260,7 @@ internal sealed class VoiceController
     }
 
     // Supervisor-driven audition: speaks a named sample in each given voice (settings otherwise unchanged). Stop() ends it; never while blocked (mic open).
+    /// <summary>Speaks a sample in each given voice in the background; returns false if blocked or no voices were given. <see cref="Stop"/> ends it.</summary>
     public bool StartSamples(IReadOnlyList<VoiceChoice> voices)
     {
         if (blocked() || voices.Count == 0) return false;
@@ -1235,8 +1342,10 @@ internal sealed class VoiceController
 }
 
 // Synthesizes chunk N+1 while chunk N plays. Pure orchestration so it can be tested with fakes (no audio).
+/// <summary>Overlaps synthesis of the next chunk with playback of the current one.</summary>
 internal static class SpeechPipeline
 {
+    /// <summary>Synthesizes and plays chunks in order; <paramref name="dispose"/> releases each synthesized item, <paramref name="proceed"/> can stop early, and <paramref name="played"/> reports how many chunks finished.</summary>
     public static async Task RunAsync<T>(IReadOnlyList<string> chunks, Func<string, CancellationToken, Task<T>> synthesize,
         Func<T, CancellationToken, Task> play, Action<T> dispose, CancellationToken token, Func<bool>? proceed = null, Action<int>? played = null)
     {

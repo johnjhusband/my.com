@@ -1,19 +1,26 @@
+// Catalog of selectable Whisper speech models, the saved choice (data\speech-settings.json) and verified model download.
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace MyDot;
 
+/// <summary>A selectable Whisper model. Foundry profiles use the catalog alias in <c>Model</c>; others are ggml files with expected size and SHA-256.</summary>
 internal sealed record SpeechProfile(string Id, string Label, string Model, string? FileName = null,
     long Size = 0, string? Sha256 = null)
 {
+    /// <summary>True for Foundry Local models, which manage their own download and cache.</summary>
     public bool IsFoundry => FileName == null;
+    /// <summary>Returns the display label.</summary>
     public override string ToString() => Label;
 }
 
+/// <summary>The known speech profiles plus persistence of the user's choice and model download.</summary>
 internal static class SpeechProfiles
 {
+    /// <summary>Id of the profile used when nothing valid is saved.</summary>
     public const string DefaultId = "foundry-small";
     private const string Revision = "5359861c739e955e79d9a303bcbc70fb988958b1";
+    /// <summary>Every available profile.</summary>
     public static IReadOnlyList<SpeechProfile> All { get; } = Array.AsReadOnly(new[]
     {
         new SpeechProfile("whisper-small-en", "Open-source Whisper Small - English", "small.en",
@@ -24,9 +31,11 @@ internal static class SpeechProfiles
         new SpeechProfile("foundry-tiny", "Original Foundry - Whisper Tiny", "whisper-tiny")
     });
 
+    /// <summary>Returns the profile with the given id; throws ArgumentException if unknown.</summary>
     public static SpeechProfile Get(string id) =>
         All.FirstOrDefault(profile => profile.Id == id) ?? throw new ArgumentException($"Unknown speech option: {id}");
 
+    /// <summary>Reads the saved profile, falling back to the default if the file is missing, unreadable or names an unknown profile.</summary>
     public static SpeechProfile Load(string root)
     {
         var path = Path.Combine(root, "data", "speech-settings.json");
@@ -43,6 +52,7 @@ internal static class SpeechProfiles
         return Get(DefaultId);
     }
 
+    /// <summary>Saves the profile id to the settings file via a temp file and replace.</summary>
     public static void Save(string root, SpeechProfile profile)
     {
         var path = Path.Combine(root, "data", "speech-settings.json");
@@ -51,6 +61,7 @@ internal static class SpeechProfiles
         File.Move(path + ".tmp", path, true);
     }
 
+    /// <summary>Returns the path of a verified ggml model under data\speech\ggml, downloading it (pinned revision, size and SHA-256 checked) if missing or corrupt. Not valid for Foundry profiles.</summary>
     public static async Task<string> EnsureModelAsync(string root, SpeechProfile profile, Action<string> progress,
         CancellationToken token)
     {

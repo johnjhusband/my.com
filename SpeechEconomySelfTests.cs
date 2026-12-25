@@ -1,9 +1,11 @@
+// Self-tests for Whisper idle residency, worker limits, session pruning and the memory report (synthetic data only).
 using System.Text.Json;
 
 namespace MyDot;
 
 // Self-tests for the memory/speech economy features: Whisper idle residency, worker limits,
 // Copilot session pruning and the per-session memory report. Synthetic data only; no microphone, audio device or models.
+/// <summary>Self-tests for the memory/speech economy features; throws on the first failed expectation.</summary>
 internal static class SpeechEconomySelfTests
 {
     private static void Expect(bool condition, string message) { if (!condition) throw new Exception("Speech economy: " + message); }
