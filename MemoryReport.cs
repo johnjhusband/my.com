@@ -1,17 +1,22 @@
+// Reads local telemetry samples and reports estimated copilot-runtime memory cost per live worker session.
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
 namespace MyDot;
 
+/// <summary>One telemetry sample: time, copilot-runtime memory in MB, live and warm worker counts, runtime process count and whether Whisper was loaded.</summary>
 internal sealed record MemorySample(DateTimeOffset At, double CopilotMb, int LiveWorkers, int WarmWorkers, int RuntimeCount, bool WhisperLoaded);
+/// <summary>Memory statistics (MB) for all samples that had the same live-session count.</summary>
 internal sealed record MemoryBucket(int LiveSessions, int Samples, double MeanMb, double MinMb, double MaxMb);
+/// <summary>Report output: buckets plus a least-squares fit (MB per session, baseline MB, correlation) when computable, and Whisper load/unload event counts.</summary>
 internal sealed record MemoryReportResult(int Samples, int Days, List<MemoryBucket> Buckets, double? SlopeMbPerSession, double? InterceptMb, double? Correlation, double? WhisperUnloadedMeanAppMb, int UnloadEvents, int LoadEvents);
 
 // Reads data\telemetry\*.jsonl (numbers only) and estimates how much copilot-runtime memory each live worker session costs.
 // A least-squares fit of copilotRuntimeMB against liveWorkers gives MB per additional session; buckets show the raw averages.
 internal static class MemoryReport
 {
+    /// <summary>Reads "sample" records that include copilot-runtime memory from the last <paramref name="days"/> daily files; malformed lines are skipped.</summary>
     public static List<MemorySample> ReadSamples(string telemetryDirectory, int days, DateTime? now = null)
     {
         var samples = new List<MemorySample>();
@@ -36,6 +41,7 @@ internal static class MemoryReport
         return samples;
     }
 
+    /// <summary>Counts model-unload and model-load records across all telemetry files.</summary>
     public static (int Unloads, int Loads) CountModelEvents(string telemetryDirectory)
     {
         int unloads = 0, loads = 0;
@@ -57,6 +63,7 @@ internal static class MemoryReport
     private static string? Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     private static int Int(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
 
+    /// <summary>Groups samples by live-session count and, with at least 3 samples and 2 distinct counts, fits memory against sessions by least squares.</summary>
     public static MemoryReportResult Analyze(IReadOnlyList<MemorySample> samples, int days, int unloads = 0, int loads = 0)
     {
         var buckets = samples.GroupBy(s => s.LiveWorkers).OrderBy(g => g.Key)
@@ -74,6 +81,7 @@ internal static class MemoryReport
         return new MemoryReportResult(samples.Count, days, buckets, slope, intercept, correlation, null, unloads, loads);
     }
 
+    /// <summary>Formats the report as Markdown.</summary>
     public static string ToMarkdown(MemoryReportResult r)
     {
         var text = new StringBuilder();
@@ -92,6 +100,7 @@ internal static class MemoryReport
     }
 
     // myDot.exe --memory-report [--days N] [--out FOLDER]; reads data\telemetry only.
+    /// <summary>Command-line entry: analyzes the last N days (1-30, default 7), writes memory-report.md to the output folder (default data) and prints it. Always returns 0.</summary>
     public static int RunCommand(string root, string[] args)
     {
         string? Option(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }

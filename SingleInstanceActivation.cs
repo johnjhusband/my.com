@@ -1,3 +1,4 @@
+// Single-instance support: a per-user, per-session named pipe lets a second launch ask the running instance to show its window.
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -5,8 +6,10 @@ using System.Security.Principal;
 
 namespace MyDot;
 
+/// <summary>Pipe server owned by the running instance; invokes the show callback when another launch asks it to activate. Dispose to stop listening.</summary>
 internal sealed class SingleInstanceActivation : IDisposable
 {
+    /// <summary>Pipe name derived from the edition, the Windows user and the session id.</summary>
     internal static string PipeName
     {
         get
@@ -19,6 +22,7 @@ internal sealed class SingleInstanceActivation : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task listener;
 
+    /// <summary>Starts listening immediately on <paramref name="pipeName"/> (default <see cref="PipeName"/>); <paramref name="show"/> is called on a background thread.</summary>
     public SingleInstanceActivation(Action show, string? pipeName = null)
     {
         listener = ListenAsync(pipeName ?? PipeName, show);
@@ -47,6 +51,7 @@ internal sealed class SingleInstanceActivation : IDisposable
         }
     }
 
+    /// <summary>Asks an already-running instance to show itself (allowing it to take the foreground). Returns true if it confirmed within 5 seconds; false when none answered.</summary>
     public static async Task<bool> ShowExistingAsync(string? pipeName = null)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -68,6 +73,7 @@ internal sealed class SingleInstanceActivation : IDisposable
         catch (UnauthorizedAccessException) { return false; }
     }
 
+    /// <summary>Stops the listener and waits for it to finish.</summary>
     public void Dispose()
     {
         lifetime.Cancel();

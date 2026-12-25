@@ -1,11 +1,14 @@
+// Manages the per-user Windows sign-in (Run key) registration for starting myDot, plus the saved preference in data\startup-settings.json.
 using Microsoft.Win32;
 using System.Text.Json;
 
 namespace MyDot;
 
+/// <summary>Reads and applies the start-at-sign-in setting.</summary>
 internal static class StartupRegistration
 {
     private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// <summary>The saved preference; true by default and when the settings file is missing or unreadable.</summary>
     public static bool Preferred(string root)
     {
         var path = Path.Combine(root, "data", "startup-settings.json");
@@ -22,11 +25,13 @@ internal static class StartupRegistration
     public static string Command(string root) =>
         $"\"{Path.Combine(root, "app", "myDot.exe")}\" --root \"{root}\" --startup" + (Edition.Current.IsDefault ? "" : $" --edition {Edition.Current.Id}");
     private static string ValueName => Edition.Current.StartupRegistryValue;
+    /// <summary>True when the current user's Run entry exists and equals the expected command.</summary>
     public static bool Registered(string root)
     {
         using var key = Registry.CurrentUser.OpenSubKey(Key);
         return string.Equals(key?.GetValue(ValueName) as string, Command(root), StringComparison.OrdinalIgnoreCase);
     }
+    /// <summary>Adds or removes the Run entry and saves the preference. Enabling throws if the published executable is missing or Windows did not keep the entry.</summary>
     public static void Apply(string root, bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(Key, writable: true);

@@ -9,21 +9,29 @@ namespace MyDot;
 //   - it has a live inuse.<pid>.lock (any running Copilot process, including active workers),
 //   - anything inside its top level or the folder itself changed within the age limit,
 //   - its name is not a GUID (not a session folder).
+/// <summary>One log entry per session folder: name, path, newest activity (UTC), size in bytes (only counted for removal candidates), decision ("remove", "removed", "keep", "gone") and the reason.</summary>
 internal sealed record PruneEntry(string Name, string Path, DateTime LastWriteUtc, long Bytes, string Decision, string Reason);
 
+/// <summary>Result of planning or applying a prune: the folder, the age limit in days, whether deletion was applied, and the entries.</summary>
 internal sealed record PruneReport(string StateDirectory, int Days, bool Applied, List<PruneEntry> Entries)
 {
+    /// <summary>Number of sessions marked for removal.</summary>
     public int Candidates => Entries.Count(e => e.Decision == "remove");
+    /// <summary>Number of sessions actually deleted.</summary>
     public int Removed => Entries.Count(e => e.Decision == "removed");
+    /// <summary>Total bytes of sessions marked for removal or removed.</summary>
     public long CandidateBytes => Entries.Where(e => e.Decision is "remove" or "removed").Sum(e => e.Bytes);
 }
 
+/// <summary>Plans and applies removal of stale Copilot CLI session folders.</summary>
 internal static class SessionPrune
 {
+    /// <summary>Minimum allowed age limit in days, and the default used by the command.</summary>
     public const int MinDays = 7, DefaultDays = 30;
     private static readonly Regex Guid = new(@"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", RegexOptions.Compiled);
     private static readonly Regex GuidAnywhere = new(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", RegexOptions.Compiled);
 
+    /// <summary>The per-user Copilot CLI session-state folder.</summary>
     public static string DefaultStateDirectory() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot", "session-state");
 
     // Every GUID mentioned in myDot's ledger/continuity files is treated as referenced (conservative).
@@ -39,6 +47,7 @@ internal static class SessionPrune
         return ids;
     }
 
+    /// <summary>Builds a dry-run plan; the age limit is raised to at least <see cref="MinDays"/>. <paramref name="processAlive"/> overrides the process-liveness check (for tests).</summary>
     public static PruneReport Plan(string stateDirectory, HashSet<string> referenced, int days, DateTime nowUtc, Func<int, bool>? processAlive = null)
     {
         days = Math.Max(MinDays, days);
@@ -129,6 +138,7 @@ internal static class SessionPrune
         catch { return 0; }
     }
 
+    /// <summary>Formats the report as plain text for the console and the last-run file.</summary>
     public static string ToText(PruneReport report)
     {
         var text = new StringBuilder();
@@ -146,6 +156,7 @@ internal static class SessionPrune
     }
 
     // myDot.exe --prune-sessions [--days N] [--apply] [--state-dir PATH]. Never part of normal startup.
+    /// <summary>Command-line entry: plans, deletes only when --apply is given, prints the report and saves it to data\prune-sessions-last.txt. Always returns 0.</summary>
     public static int RunCommand(string root, string[] args)
     {
         string? Option(string name) { var i = Array.IndexOf(args, name); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; }

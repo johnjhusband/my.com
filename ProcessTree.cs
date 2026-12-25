@@ -4,8 +4,10 @@ using System.Runtime.InteropServices;
 namespace MyDot;
 
 // Finds the descendants of a process (used to size the Copilot runtime child of the node host).
+/// <summary>Process-tree queries based on a Toolhelp snapshot.</summary>
 internal static class ProcessTree
 {
+    /// <summary>Process ids of all descendants of <paramref name="rootPid"/>, from a current process snapshot.</summary>
     public static List<int> Descendants(int rootPid) => Descendants(rootPid, Snapshot());
 
     // Pure: parent map entries are (pid, parentPid).
@@ -22,10 +24,10 @@ internal static class ProcessTree
         return found;
     }
 
-    // Working set in MB of descendants of rootPid whose process name starts with namePrefix.
+    /// <summary>Working set in MB of matching descendants (see <see cref="DescendantMemory"/>).</summary>
     public static double DescendantMemoryMb(int rootPid, string namePrefix) => DescendantMemory(rootPid, namePrefix).WorkingSetMb;
 
-    // Process count plus working set and private bytes (MB) of the matching descendants.
+    /// <summary>Count, working set (MB) and private bytes (MB) of descendants whose process name starts with <paramref name="namePrefix"/> (case-insensitive); processes that cannot be read are skipped.</summary>
     public static (int Count, double WorkingSetMb, double PrivateMb) DescendantMemory(int rootPid, string namePrefix)
     {
         double ws = 0, priv = 0; var count = 0;

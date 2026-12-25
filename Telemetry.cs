@@ -9,12 +9,14 @@ namespace MyDot;
 // Always-on, local-only diagnostics for UI hangs. Records numbers and operation tags only: never conversation text or transcripts.
 // .NET cannot safely read another thread's stack, so the UI thread leaves "breadcrumbs" (a current-operation tag) that the
 // watchdog thread reads when the UI thread stops answering its heartbeat.
+/// <summary>A node in the UI thread's stack of in-flight operation tags (a linked list toward the outermost operation).</summary>
 internal sealed class Crumb
 {
     public readonly string Tag; public readonly long Start; public readonly Crumb? Parent;
     public Crumb(string tag, long start, Crumb? parent) { Tag = tag; Start = start; Parent = parent; }
 }
 
+/// <summary>Disposable scope returned by <see cref="Telemetry.Begin"/>; disposing it ends the operation. A default value does nothing.</summary>
 internal readonly struct OpScope : IDisposable
 {
     private readonly Telemetry? owner; private readonly Crumb? crumb;
@@ -22,12 +24,17 @@ internal readonly struct OpScope : IDisposable
     public void Dispose() { if (owner != null && crumb != null) owner.End(crumb); }
 }
 
+/// <summary>UI-hang watchdog and process sampler. Writes numbers and operation tags to daily jsonl files, retaining 7 days and 100 MB.</summary>
 internal sealed class Telemetry : IDisposable
 {
+    /// <summary>The active instance, if any.</summary>
     internal static Telemetry? Current;
+    /// <summary>Begins a tagged operation on the current instrumentation instance; does nothing when none exists or when called off the UI thread.</summary>
     public static OpScope Op(string tag) => Current?.Begin(tag) ?? default;
 
+    /// <summary>Days of daily files kept.</summary>
     public const int RetentionDays = 7;
+    /// <summary>Total size cap, in bytes, for all telemetry files.</summary>
     public const long SizeCapBytes = 100L * 1024 * 1024;
     private const long DayFileCapBytes = 40L * 1024 * 1024;
 
@@ -56,14 +63,27 @@ internal sealed class Telemetry : IDisposable
     private int sampleCounter;
     private double foundryMb;
 
+    /// <summary>Optional callback adding extra named values to each sample.</summary>
     public Func<Dictionary<string, object?>>? Gauges { get; set; }
+    /// <summary>Number of UI hangs detected so far.</summary>
     public int HangCount { get; private set; }
+    /// <summary>Longest UI hang seen, in milliseconds.</summary>
     public double LongestHangMs { get; private set; }
+    /// <summary>Operation chain or cause of the most recent hang.</summary>
     public string LastHangCause { get; private set; } = "";
+    /// <summary>Latest sampled working set, in MB.</summary>
     public double WorkingSetMb { get; private set; }
+    /// <summary>Latest sampled private memory, in MB.</summary>
     public double PrivateMb { get; private set; }
+    /// <summary>Latest managed heap size, in MB.</summary>
     public double ManagedMb { get; private set; }
 
+    /// <param name="dir">Folder for the daily jsonl files (created if missing).</param>
+    /// <param name="post">Posts a callback to the UI thread; returns false if it could not be queued.</param>
+    /// <param name="pingMs">Heartbeat interval in milliseconds.</param>
+    /// <param name="hangMs">Unanswered-heartbeat time, in milliseconds, after which a hang is declared.</param>
+    /// <param name="slowMs">Operations at least this long, in milliseconds, are logged as slow.</param>
+    /// <param name="sampleMs">Interval in milliseconds between process samples.</param>
     public Telemetry(string dir, Func<Action, bool> post, int pingMs = 500, int hangMs = 2000, int slowMs = 250, int sampleMs = 5000)
     {
         this.dir = dir; this.post = post; this.pingMs = pingMs; this.hangMs = hangMs; this.slowMs = slowMs; this.sampleMs = sampleMs;
@@ -71,10 +91,14 @@ internal sealed class Telemetry : IDisposable
         thread = new Thread(Loop) { IsBackground = true, Name = "myDot telemetry", Priority = ThreadPriority.BelowNormal };
     }
 
+    /// <summary>Prunes old files and starts the watchdog thread.</summary>
     public void Start() { Prune(); thread.Start(); }
+    /// <summary>Marks the calling thread as the UI thread; only that thread's operations are recorded.</summary>
     public void AttachUiThread() => uiThreadId = Environment.CurrentManagedThreadId;
+    /// <summary>Stops the watchdog thread (waits up to 2 seconds) and flushes pending records.</summary>
     public void Dispose() { stop.Cancel(); if (thread.IsAlive) thread.Join(2000); Flush(); }
 
+    /// <summary>Starts a tagged operation; a slow one is logged when the scope is disposed. Returns an inert scope when called off the UI thread.</summary>
     public OpScope Begin(string tag)
     {
         if (Environment.CurrentManagedThreadId != uiThreadId) return default;
@@ -94,9 +118,11 @@ internal sealed class Telemetry : IDisposable
     private static int Depth(Crumb c) { var n = 0; for (var p = c.Parent; p != null; p = p.Parent) n++; return n; }
 
     // Slow calls measured elsewhere (bridge writes, host/app round trips).
+    /// <summary>Logs a "slow-call" record when <paramref name="ms"/> (milliseconds) reaches the slow threshold.</summary>
     public void SlowCall(string tag, double ms) { if (ms >= slowMs) Enqueue("slow-call", ("tag", tag), ("ms", Math.Round(ms))); }
 
     // Model load/unload and similar lifecycle events: numbers and names only.
+    /// <summary>Queues a lifecycle record of the given kind with named fields.</summary>
     public void Event(string kind, params (string Key, object? Value)[] fields) => Enqueue(kind, fields);
 
     private void Enqueue(string kind, params (string Key, object? Value)[] fields)
@@ -252,6 +278,7 @@ internal sealed class Telemetry : IDisposable
 
     private static double Mb(long bytes) => Math.Round(bytes / 1048576.0, 1);
 
+    /// <summary>Writes queued records to today's file; skipped when the file exceeds its 40 MB cap, and requeued on a transient IO error.</summary>
     public void Flush()
     {
         if (pending.IsEmpty) return;
@@ -279,6 +306,7 @@ internal sealed class Telemetry : IDisposable
     }
 
     // 7 days and a 100 MB total; the oldest files go first.
+    /// <summary>Deletes files older than the retention window, then oldest files until the total is within <paramref name="capBytes"/> (default <see cref="SizeCapBytes"/>).</summary>
     public void Prune(long? capBytes = null, DateTime? now = null)
     {
         lastPrune = DateTime.UtcNow;
@@ -298,6 +326,7 @@ internal sealed class Telemetry : IDisposable
     }
 
     // Short summary for app-status.json.
+    /// <summary>Summary object of hang counts and memory figures for the status file.</summary>
     public object Summary() => new { hangCount = HangCount, longestHangMs = Math.Round(LongestHangMs), lastHangCause = LastHangCause, workingSetMB = WorkingSetMb, privateMB = PrivateMb, managedHeapMB = ManagedMb };
 
     [StructLayout(LayoutKind.Sequential)]

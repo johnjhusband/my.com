@@ -1,16 +1,20 @@
+// Reads update and rollback records under data\updates, reports app health, and launches the external rollback script.
 using System.Diagnostics;
 using System.Text.Json;
 
 namespace MyDot;
 
+/// <summary>A saved known-good app copy: folder name, version, when it was saved and whether it was verified healthy.</summary>
 internal sealed record KnownGoodVersion(string Name, string Version, DateTimeOffset SavedAt, bool Verified);
 
 // App side of the rollback safety net. The restore/watchdog work itself is done by runtime\rollback-lib.ps1 outside the app,
 // so it keeps working when a new build is broken. This class only reads update records, reports health and shows notices.
+/// <summary>Application-side helpers for the update rollback safety net.</summary>
 internal static class UpdateSafety
 {
     private static string Updates(string root) => Path.Combine(root, "data", "updates");
 
+    /// <summary>True when the version appears in data\updates\blocked-versions.json; false if the file is missing or unreadable.</summary>
     public static bool IsBlocked(string root, string version)
     {
         try
@@ -24,6 +28,7 @@ internal static class UpdateSafety
         catch (Exception e) when (e is IOException or JsonException) { return false; }
     }
 
+    /// <summary>Lists saved known-good copies (metadata file plus matching folder), newest first.</summary>
     public static IReadOnlyList<KnownGoodVersion> KnownGood(string root)
     {
         var directory = Path.Combine(Updates(root), "known-good");
@@ -56,6 +61,7 @@ internal static class UpdateSafety
     public static bool ShouldReportHealthy(bool uiShown, bool runtimeReady, bool listeningInitialised) =>
         uiShown && runtimeReady && listeningInitialised;
 
+    /// <summary>Records the running version as healthy in data\updates\healthy.json (written atomically); IO errors are ignored.</summary>
     public static void WriteHealthy(string root, string version)
     {
         try

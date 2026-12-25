@@ -1,11 +1,14 @@
+// Validates a staged software update (manifest, hashes, file inventory, executable header) and starts the external installer script.
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace MyDot;
 
+/// <summary>Verification and launch of staged application updates.</summary>
 internal static class SoftwareUpdate
 {
+    /// <summary>Checks the staged release against data\updates\pending.json: location, project root, SHA-256 of every file, no extra files, no unmanaged files in the app folder, and a valid executable header. Returns the version; throws IOException on any failure.</summary>
     public static string Validate(string root, string manifest)
     {
         root = Path.GetFullPath(root);
@@ -54,6 +57,7 @@ internal static class SoftwareUpdate
         if (executable.ReadUInt32() != 0x00004550) throw new IOException("Staged application has an invalid PE signature.");
         return release.GetProperty("version").GetString()!;
     }
+    /// <summary>Validates the manifest, then starts runtime\apply-update.ps1 in a hidden PowerShell process that targets this process.</summary>
     public static void Launch(string root, string manifest)
     {
         Validate(root, manifest);

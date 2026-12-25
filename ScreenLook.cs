@@ -1,3 +1,5 @@
+// Screen capture, local OCR and password-field discovery, plus the ScreenLook pipeline that captures, redacts and saves a screenshot.
+// Only the redacted image is written to disk (under data\inbox\screens).
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -11,9 +13,11 @@ using Windows.Storage.Streams;
 
 namespace MyDot;
 
+/// <summary>A visible top-level window: handle, title, process name, process id and frame bounds in virtual-screen coordinates.</summary>
 internal sealed record WindowInfo(IntPtr Handle, string Title, string Process, int Pid, Rectangle Bounds);
 
 // Window enumeration and capture. Captures stay in memory; only the redacted result is ever written to disk.
+/// <summary>Enumerates windows and captures them in memory.</summary>
 internal static class ScreenCapture
 {
     private delegate bool EnumProc(IntPtr hwnd, IntPtr lp);
@@ -28,6 +32,7 @@ internal static class ScreenCapture
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT value, int size);
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
 
+    /// <summary>Lists visible, non-minimized, non-cloaked, titled windows of at least 40x30 pixels, topmost first.</summary>
     public static List<WindowInfo> Windows()
     {
         var list = new List<WindowInfo>();
@@ -48,14 +53,17 @@ internal static class ScreenCapture
         return list; // EnumWindows order is top of the z-order first
     }
 
+    /// <summary>Window bounds from the DWM extended frame (excluding the drop shadow), falling back to GetWindowRect.</summary>
     public static Rectangle FrameBounds(IntPtr h)
     {
         if (DwmGetWindowAttribute(h, 9, out RECT r, Marshal.SizeOf<RECT>()) != 0) GetWindowRect(h, out r);
         return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
     }
 
+    /// <summary>Bounds of the combined area of all monitors.</summary>
     public static Rectangle VirtualScreen => SystemInformation.VirtualScreen;
 
+    /// <summary>Captures all monitors into an in-memory bitmap.</summary>
     public static Bitmap Screen()
     {
         var v = VirtualScreen;
@@ -66,6 +74,7 @@ internal static class ScreenCapture
     }
 
     // The capture covers GetWindowRect; the returned origin is that rectangle's top-left in screen coordinates.
+    /// <summary>Captures one window with PrintWindow; throws InvalidOperationException if Windows cannot draw it.</summary>
     public static Bitmap Window(IntPtr h, out Point origin)
     {
         GetWindowRect(h, out var r);
@@ -80,10 +89,13 @@ internal static class ScreenCapture
 }
 
 // Windows.Media.Ocr: offline, built in, installed languages only.
+/// <summary>Offline text recognition using the built-in Windows OCR engine.</summary>
 internal static class ScreenOcr
 {
+    /// <summary>True when Windows OCR has at least one usable user-profile language.</summary>
     public static bool Available() { try { return OcrEngine.TryCreateFromUserProfileLanguages() != null; } catch { return false; } }
 
+    /// <summary>Runs OCR over the image in overlapping tiles (at most 4000 px, 80 px overlap) and returns lines with word boxes in image coordinates. Blocks synchronously; throws if no OCR language is installed.</summary>
     public static List<OcrLine> Read(Bitmap image)
     {
         var engine = OcrEngine.TryCreateFromUserProfileLanguages() ?? throw new InvalidOperationException("Windows OCR has no language installed");
@@ -118,8 +130,10 @@ internal static class ScreenOcr
 }
 
 // UI Automation IsPassword: exact rectangles for password boxes, found without reading any pixels.
+/// <summary>Locates password fields through UI Automation without reading pixels.</summary>
 internal static class ScreenPasswords
 {
+    /// <summary>Returns screen-coordinate rectangles of password fields in the given windows, querying each window in parallel. Windows that fail or exceed <paramref name="timeoutMs"/> (milliseconds) contribute nothing; blocks the calling thread.</summary>
     public static List<Rectangle> Find(IEnumerable<IntPtr> windows, int timeoutMs = 6000)
     {
         var found = new List<Rectangle>();
@@ -146,8 +160,10 @@ internal static class ScreenPasswords
     }
 }
 
+/// <summary>Outcome of a screen look: the saved redacted image (path, name, size), what was captured, redaction counts per category, blocked-window reasons, detectors used and a note on what was and was not checked.</summary>
 internal sealed record ScreenLookResult(string Path, string Name, int Width, int Height, string Kind, string Target, Dictionary<string, int> Redacted, string[] Blocked, string[] Detectors, string Note);
 
+/// <summary>Captures a window or all screens, redacts secrets locally and saves the result under data\inbox\screens.</summary>
 internal static class ScreenLook
 {
     // Later (backlog B3) a local model detector is added here; nothing else changes.
@@ -156,8 +172,10 @@ internal static class ScreenLook
     private const long MaxBytes = 4_500_000;
     private const int MaxEdge = 2560;
 
+    /// <summary>Folder where redacted screenshots are saved (the newest 30 files are kept).</summary>
     public static string ScreensDir(string root) => System.IO.Path.Combine(root, "data", "inbox", "screens");
 
+    /// <summary>Reads extra blocked process names or title fragments from data\screen-blocklist.json ("block" array); empty when missing or unreadable.</summary>
     public static string[] UserBlocklist(string root)
     {
         try
@@ -170,6 +188,7 @@ internal static class ScreenLook
         catch (Exception e) when (e is IOException or JsonException) { return []; }
     }
 
+    /// <summary>Lists visible windows with bounds; titles of blocklisted windows are replaced by a placeholder.</summary>
     public static object ListWindows(string root)
     {
         var extra = UserBlocklist(root);
@@ -182,6 +201,7 @@ internal static class ScreenLook
     }
 
     // Everything before the final write works on the in-memory capture. The image is always sent: checks that cannot run are reported in the note instead of refusing.
+    /// <summary>Captures the window matching <paramref name="windowQuery"/> (title fragment or process name) when <paramref name="scope"/> is "window", otherwise all screens; redacts and saves it. The optional delegates replace the password finder, OCR and extra detectors (for tests).</summary>
     public static ScreenLookResult Run(string root, string scope, string? windowQuery, Func<IEnumerable<IntPtr>, List<Rectangle>>? passwordFinder = null,
         Func<Bitmap, List<OcrLine>>? ocr = null, IEnumerable<IRegionDetector>? detectors = null)
     {

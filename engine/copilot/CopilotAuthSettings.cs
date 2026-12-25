@@ -3,15 +3,19 @@ using System.Text.Json;
 namespace MyDot;
 
 // The GitHub login Copilot authentication is pinned to (data\copilot-auth.json, never a token).
+/// <summary>Loads and saves the pinned GitHub login in data\copilot-auth.json.</summary>
 internal static class CopilotAuthSettings
 {
+    /// <summary>Login used when none is saved or the saved one is invalid.</summary>
     internal const string DefaultLogin = "jhusband_microsoft";
     private static string PathFor(string root) => Path.Combine(root, "data", "copilot-auth.json");
 
+    /// <summary>True for a plausible GitHub user name: up to 39 characters of letters, digits, '-' or '_', starting with a letter or digit.</summary>
     internal static bool ValidLogin(string? login) =>
         !string.IsNullOrEmpty(login) && login.Length <= 39 && char.IsAsciiLetterOrDigit(login[0]) &&
         login.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
+    /// <summary>Returns the saved pinned login, or <see cref="DefaultLogin"/> when missing, unreadable or invalid.</summary>
     internal static string Load(string root)
     {
         try
@@ -23,6 +27,7 @@ internal static class CopilotAuthSettings
         catch { return DefaultLogin; }
     }
 
+    /// <summary>Saves the pinned login; throws ArgumentException if it is not valid.</summary>
     internal static void Save(string root, string login)
     {
         if (!ValidLogin(login)) throw new ArgumentException("Enter a GitHub user name (letters, digits, - and _).");
@@ -30,7 +35,9 @@ internal static class CopilotAuthSettings
     }
 
     // Plain status from the runtime's "auth" event; contains no secrets.
+    /// <summary>Authentication state reported by the runtime: pinned login, success flag, and optional code and message.</summary>
     internal sealed record Status(string Login, bool Ok, string Code, string Message);
+    /// <summary>Parses the runtime's auth event; null when the pinnedLogin or ok fields are absent.</summary>
     internal static Status? Parse(JsonElement e) =>
         e.TryGetProperty("pinnedLogin", out var login) && e.TryGetProperty("ok", out var ok)
             ? new Status(login.GetString() ?? "", ok.GetBoolean(), e.TryGetProperty("code", out var c) ? c.GetString() ?? "" : "", e.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "")

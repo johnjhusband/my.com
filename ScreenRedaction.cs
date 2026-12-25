@@ -1,3 +1,4 @@
+// Local screenshot redaction logic: secret-pattern matching, window blocklist, OCR-based region detection and black-box painting.
 using System.Drawing;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -7,18 +8,26 @@ namespace MyDot;
 // Backlog B2: screenshots are checked and redacted locally, without a model, before any image can reach an engine.
 // This file is pure logic (no capture, no OCR engine) so it can be tested with fixtures.
 
+/// <summary>One OCR word and its bounding box in image pixels.</summary>
 internal sealed record OcrWord(string Text, Rectangle Box);
+/// <summary>One OCR text line made of words.</summary>
 internal sealed record OcrLine(string Text, IReadOnlyList<OcrWord> Words);
+/// <summary>An image rectangle to black out, tagged with the category that triggered it.</summary>
 internal sealed record RedactionRegion(Rectangle Box, string Category);
+/// <summary>A character range within a string that matched a secret category.</summary>
 internal sealed record TextSpan(int Start, int Length, string Category);
 
 // The seam for a local model (backlog B3): any detector that can look at the image and the OCR result and return regions to black out.
+/// <summary>Finds regions of an image that should be blacked out.</summary>
 internal interface IRegionDetector
 {
+    /// <summary>Short detector name reported in results.</summary>
     string Name { get; }
+    /// <summary>Returns regions to redact for the image and its OCR lines.</summary>
     IReadOnlyList<RedactionRegion> Detect(Bitmap image, IReadOnlyList<OcrLine> lines);
 }
 
+/// <summary>Regex and heuristic rules that find secret-looking text (emails, keys, tokens, card numbers and similar).</summary>
 internal static partial class SecretPatterns
 {
     private static readonly (string Category, Regex Rx)[] Rules =
@@ -38,8 +47,10 @@ internal static partial class SecretPatterns
     private static readonly Regex Token = new(@"[A-Za-z0-9+/_=\-]{20,}", RegexOptions.Compiled);
     private static readonly Regex LabelAtEnd = new(@"(?:password|passwd|passcode|passphrase|pwd|secret|token|api[ _\-]?key|apikey)\s*:?\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    /// <summary>True when the line ends with a label such as "password:" whose value is expected on the next line.</summary>
     public static bool LabelEndsLine(string line) => LabelAtEnd.IsMatch(line);
 
+    /// <summary>Luhn checksum test for a string of digits; requires at least 13 digits.</summary>
     public static bool Luhn(string digits)
     {
         var sum = 0; var alt = false;
@@ -52,6 +63,7 @@ internal static partial class SecretPatterns
         return digits.Length >= 13 && sum % 10 == 0;
     }
 
+    /// <summary>Shannon entropy of the string in bits per character (0 for an empty string).</summary>
     public static double Entropy(string s)
     {
         if (s.Length == 0) return 0;
@@ -64,6 +76,7 @@ internal static partial class SecretPatterns
         return total;
     }
 
+    /// <summary>Returns every span of <paramref name="text"/> that looks like a secret; spans from different rules may overlap.</summary>
     public static IReadOnlyList<TextSpan> Find(string text)
     {
         var spans = new List<TextSpan>();
@@ -98,6 +111,7 @@ internal static partial class SecretPatterns
     private static bool Overlaps(TextSpan s, int start, int length) => s.Start < start + length && start < s.Start + s.Length;
 }
 
+/// <summary>Decides which windows are never shown, by process name, title fragment or a user list.</summary>
 internal static class WindowBlocklist
 {
     // Whole windows that are never shown: password managers, credential prompts, remote or virtual desktops (not inspectable),
@@ -114,6 +128,7 @@ internal static class WindowBlocklist
         "windows security", "authenticator", "one-time code", "two-step", "2-step", "verification code", "remote desktop", "bank"
     };
 
+    /// <summary>Returns why a window is blocked ("app:", "title:" or "user-list"), or null when it is allowed. Matching is case-insensitive.</summary>
     public static string? Reason(string process, string title, IEnumerable<string>? extra = null)
     {
         var p = (process ?? "").Trim().ToLowerInvariant();
@@ -131,6 +146,7 @@ internal static class WindowBlocklist
     }
 }
 
+/// <summary>Detector that applies <see cref="SecretPatterns"/> to OCR lines and returns the boxes of matching words.</summary>
 internal sealed class PatternDetector : IRegionDetector
 {
     public string Name => "patterns";
@@ -164,14 +180,17 @@ internal sealed class PatternDetector : IRegionDetector
     private static Rectangle Grow(Rectangle r) => Rectangle.Inflate(r, Margin, Margin);
 }
 
+/// <summary>Paints redaction regions onto images.</summary>
 internal static class ImageRedactor
 {
+    /// <summary>Fills each region (clipped to the image) with solid black, modifying the bitmap in place.</summary>
     public static void Paint(Bitmap image, IEnumerable<RedactionRegion> regions)
     {
         using var g = Graphics.FromImage(image);
         foreach (var r in regions) g.FillRectangle(Brushes.Black, Rectangle.Intersect(r.Box, new Rectangle(0, 0, image.Width, image.Height)));
     }
 
+    /// <summary>Creates a black image (at least 320x80) with white text, used in place of content that must not be shown.</summary>
     public static Bitmap Placeholder(int width, int height, string text)
     {
         var bmp = new Bitmap(Math.Max(width, 320), Math.Max(height, 80));
@@ -182,6 +201,7 @@ internal static class ImageRedactor
         return bmp;
     }
 
+    /// <summary>Counts regions per category.</summary>
     public static Dictionary<string, int> Counts(IEnumerable<RedactionRegion> regions) =>
         regions.GroupBy(r => r.Category).ToDictionary(g => g.Key, g => g.Count());
 }

@@ -1,9 +1,11 @@
+// Starts and talks to the Node runtime host (runtime\host.mjs): JSON-lines over stdin/stdout, with stderr kept for failure reports.
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text;
 
 namespace MyDot;
 
+/// <summary>Owns the Node runtime host child process. Raises events for each JSON message and on failure, and sends JSON commands; the child is tied to a job object so it dies with the app.</summary>
 internal sealed class RuntimeBridge : IAsyncDisposable
 {
     private readonly string root;
@@ -11,12 +13,17 @@ internal sealed class RuntimeBridge : IAsyncDisposable
     private ChildProcessJob? job;
     private readonly SemaphoreSlim writes = new(1, 1);
     private readonly Queue<string> errors = new();
+    /// <summary>Raised (on a background thread) for each JSON line the runtime writes to stdout.</summary>
     public event Action<JsonElement>? Message;
+    /// <summary>Raised on invalid protocol data or when the runtime exits, including its last few stderr lines.</summary>
     public event Action<string>? Failed;
+    /// <summary>True while the runtime process is running.</summary>
     public bool IsRunning => process is { HasExited: false };
+    /// <summary>Process id of the running runtime, or null when not running.</summary>
     public int? ProcessId { get { try { return process is { HasExited: false } ? process.Id : null; } catch { return null; } } }
     public RuntimeBridge(string root) { this.root = root; }
 
+    /// <summary>Launches node.exe with runtime\host.mjs and the project root; throws if already running.</summary>
     public void Start()
     {
         if (IsRunning) throw new InvalidOperationException("Runtime already running.");
@@ -65,6 +72,7 @@ internal sealed class RuntimeBridge : IAsyncDisposable
         }
     }
 
+    /// <summary>Writes one JSON command line to the runtime; writes are serialized and slow sends are reported to telemetry. Throws if the runtime is not running.</summary>
     public async Task SendAsync(object command)
     {
         await writes.WaitAsync();
@@ -78,6 +86,7 @@ internal sealed class RuntimeBridge : IAsyncDisposable
         finally { writes.Release(); Telemetry.Current?.SlowCall("bridge-send", clock.Elapsed.TotalMilliseconds); }
     }
 
+    /// <summary>Asks the runtime to shut down, waits up to 8 seconds, then kills its process tree and releases resources.</summary>
     public async ValueTask DisposeAsync()
     {
         if (process is { HasExited: false })
