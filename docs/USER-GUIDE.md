@@ -1,6 +1,6 @@
 # myDot user guide
 
-For people who just want to use myDot. No programming needed.
+For people who just want to use myDot. No programming needed. You need a Windows 10 or 11 PC, a microphone (optional, typing works without one) and a GitHub account with Copilot. Each procedure below is a numbered list followed by what you should see; concepts are explained separately from procedures. Developer documentation is in `docs\README.md`.
 
 ## What myDot is
 
