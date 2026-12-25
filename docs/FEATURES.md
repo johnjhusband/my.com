@@ -56,7 +56,7 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 ## D. Speech output
 
-**F-30 Spoken replies.** What: replies are spoken complete (lists in order, quotes and acronyms handled); typing never interrupts. Voices: Kokoro, Piper, Windows (plus optional Edge online and Chatterbox). Use: Voice on; Settings > Voice for voice, speed, volume. Test manual: Test voice button; ask for a numbered list. Automated: self-test `CheckVoice`, `CheckVoiceEngine`, `CheckSpokenLists`, `CheckNoWordsDropped`, `CheckSpeechPipeline`; `tests\typing-speech.test.mjs`. Not automated: how it sounds.
+**F-30 Spoken replies.** What: replies are spoken complete (lists in order, quotes and acronyms handled); typing never interrupts. Voices: Kokoro, Piper, Windows; all local, no reply text leaves the machine. Use: Voice on; Settings > Voice for voice, speed, volume. Test manual: Test voice button; ask for a numbered list. Automated: self-test `CheckVoice`, `CheckVoiceEngine`, `CheckSpokenLists`, `CheckNoWordsDropped`, `CheckSpeechPipeline`; `tests\typing-speech.test.mjs`. Not automated: how it sounds.
 
 **F-31 Stop speaking.** What: Stop button, Esc or Ctrl+Alt+S ends speech. Use: any of the three. Test manual: start a long reply and stop it. Automated: `tests\typing-speech.test.mjs`; self-test `CheckVoiceEngine`.
 

@@ -13,7 +13,6 @@ internal static class Program
         string? error = null;
         try { engine.SpeakAsync("Voice check.", new VoiceSettings { Volume = 0 }, CancellationToken.None).GetAwaiter().GetResult(); }
         catch (Exception e) { error = e.ToString(); }
-        engine.Dispose();
         File.WriteAllText(Path.Combine(root, "data", "voice-check.json"),
             System.Text.Json.JsonSerializer.Serialize(new { voices, chosen, error }));
         return error == null ? 0 : 1;
@@ -54,39 +53,6 @@ internal static class Program
         return failed || report.Count == 0 ? 1 : 0;
     }
 
-    // Silent render (files only, no audio device) of the Edge online and Chatterbox voices with timings; sends text to Microsoft for Edge voices.
-    private static int VoiceRender(string root, string folder, string text, string? only)
-    {
-        Directory.CreateDirectory(folder);
-        using var engine = new VoiceEngine(root);
-        var report = new List<object>();
-        var failed = false;
-        foreach (var voice in engine.EdgeVoices().Where(v => only == null || v.Id.Contains(only, StringComparison.OrdinalIgnoreCase)))
-        {
-            var path = Path.Combine(folder, voice.ShortName + ".mp3");
-            var clock = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                engine.RenderEdgeAsync(voice, text, 0.95, path, CancellationToken.None).GetAwaiter().GetResult();
-                using var reader = new NAudio.Wave.Mp3FileReader(path);
-                report.Add(new { voice.Id, path, seconds = Math.Round(reader.TotalTime.TotalSeconds, 2), latencySeconds = Math.Round(clock.Elapsed.TotalSeconds, 2) });
-            }
-            catch (Exception e) { failed = true; report.Add(new { voice.Id, error = e.Message }); }
-        }
-        foreach (var voice in engine.ChatterboxVoices().Where(v => only == null || v.Id.Contains(only, StringComparison.OrdinalIgnoreCase)))
-        {
-            try
-            {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                var chunks = engine.RenderChatterboxAsync(voice, text, folder, CancellationToken.None).GetAwaiter().GetResult();
-                report.Add(new { voice.Id, totalSeconds = Math.Round(clock.Elapsed.TotalSeconds, 2), firstAudioAfterReadySeconds = chunks.Count > 0 ? Math.Round(chunks[0].Elapsed, 2) : 0, audioSeconds = Math.Round(chunks.Sum(c => c.Seconds), 2), sentences = chunks.Count });
-            }
-            catch (Exception e) { failed = true; report.Add(new { voice.Id, error = e.Message }); }
-        }
-        File.WriteAllText(Path.Combine(folder, "render.json"), System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-        return failed || report.Count == 0 ? 1 : 0;
-    }
-
     /// <summary>Runs a headless diagnostic mode (--self-test, --voice-*, --speech-check, etc.) if requested, otherwise enforces a single instance and runs <see cref="MainForm"/> on the STA thread. Returns the process exit code.</summary>
     [STAThread]
     private static int Main(string[] args)
@@ -109,8 +75,6 @@ internal static class Program
             return 0;
         }
         if (args.Contains("--voice-check")) return VoiceCheck(root);
-        if (Array.IndexOf(args, "--voice-render") is var render and >= 0 && render + 1 < args.Length)
-            return VoiceRender(root, Path.GetFullPath(args[render + 1]), render + 2 < args.Length ? args[render + 2] : SampleText, render + 3 < args.Length ? args[render + 3] : null);
         if (Array.IndexOf(args, "--voice-samples") is var samples and >= 0 && samples + 1 < args.Length) return VoiceSamples(root, Path.GetFullPath(args[samples + 1]), samples + 2 < args.Length ? args[samples + 2] : SampleText);
         if (args.Contains("--speech-check")) return SpeechChecks.RunAsync(root, args).GetAwaiter().GetResult();
         if (args.Contains("--prune-sessions")) return SessionPrune.RunCommand(root, args);

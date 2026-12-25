@@ -311,41 +311,19 @@ internal static class SelfTests
             Expect(stoppedCleanly && clock.Elapsed.TotalSeconds < 4.5, "Stop did not end neural speech promptly");
             Expect(System.Diagnostics.Process.GetProcessesByName("piper").Length == 0 && System.Diagnostics.Process.GetProcessesByName("sherpa-onnx-offline-tts").Length == 0, "a TTS engine process was left running after Stop");
         }
-        var aria = new VoiceChoice("edge:en-US-AriaNeural", $"Aria - US female ({EdgeCatalog.OnlineTag})", "en-US", false);
-        var ava = new VoiceChoice("edge:en-US-AvaNeural", $"Ava - US female ({EdgeCatalog.OnlineTag})", "en-US", false);
-        var guy = new VoiceChoice("edge:en-US-GuyNeural", $"Guy - US male ({EdgeCatalog.OnlineTag})", "en-US", true);
-        var chatNatural = new VoiceChoice("chatterbox:natural", "Chatterbox Natural - local expressive neural", "en-US", false);
-        var chatAnimated = new VoiceChoice("chatterbox:animated", "Chatterbox Animated - local, more emotional", "en-US", false);
-        var rich = new List<VoiceChoice> { zira, david, woman, neural, kokoroHeart, kokoroMichael, aria, ava, guy, chatNatural, chatAnimated };
-        Expect(VoicePicker.Choose(rich, null) == kokoroHeart && VoiceCommands.BestOfGender(rich, "male") == kokoroMichael && !EdgeCatalog.IsOnline("kokoro:af_heart"), "online/expressive voices must never be the automatic choice");
-        Expect(VoicePicker.Choose(new List<VoiceChoice> { aria, guy, zira }, null) == zira && VoiceCommands.BestOfGender(new List<VoiceChoice> { guy, zira, david }, "male") == david, "online voices must not win by default when only Windows voices are local");
-        var gated = VoiceEngine.Plan(rich, aria.Id, false);
-        Expect(gated[0] == kokoroHeart && gated[1] == woman && !gated.Contains(aria) && gated.All(v => !EdgeCatalog.IsOnline(v.Id)), "online voice must be skipped while Allow online voices is off");
-        var allowed = VoiceEngine.Plan(rich, aria.Id, true);
-        Expect(allowed[0] == aria && allowed[1] == kokoroHeart && allowed[2] == woman && allowed[3] == david, "online voice then Kokoro, Piper, Windows when allowed");
-        var chatPlan = VoiceEngine.Plan(rich, chatAnimated.Id, false);
-        Expect(chatPlan[0] == chatAnimated && chatPlan[1] == kokoroHeart && chatPlan[2] == woman && chatPlan[3] == david, "Chatterbox falls back to Kokoro, Piper, Windows");
-        var online = new List<string>(); var onlineNotices = new List<string>();
-        VoiceEngine.SpeakPlanAsync(allowed, c => EdgeCatalog.IsOnline(c.Id) ? throw new InvalidOperationException("offline") : Task.Run(() => online.Add(c.Id)), onlineNotices.Add).GetAwaiter().GetResult();
-        Expect(online.SequenceEqual(new[] { "kokoro:af_heart" }) && onlineNotices.Count == 1 && onlineNotices[0].Contains("Aria") && onlineNotices[0].Contains("offline"), "a failed online voice should fall back to Kokoro with one clear notice");
-        Expect(VoiceCommands.Match(rich, "aria") == aria && VoiceCommands.Match(rich, "use Ava") == ava && VoiceCommands.Match(rich, "chatterbox animated") == chatAnimated && VoiceCommands.Match(rich, "guy") == guy, "online/expressive names should match loosely");
-        Expect(VoiceCommands.FirstName(aria) == "Aria" && VoiceCommands.FirstName(chatNatural) == "Chatterbox Natural", "spoken sample names wrong");
-        Expect(!new VoiceSettings().AllowOnline, "online voices must default off");
-        var onlineSaved = new VoiceSettings { AllowOnline = true, VoiceId = aria.Id }; onlineSaved.Save(root);
-        var onlineLoaded = VoiceSettings.Load(root); File.Delete(Path.Combine(root, "data", "voice-settings.json"));
-        Expect(onlineLoaded.AllowOnline && onlineLoaded.VoiceId == aria.Id, "Allow online voices should persist without resetting the voice");
-        var edgeRoot = Path.Combine(root, "edge-catalog");
-        Expect(EdgeCatalog.Discover(edgeRoot).Count == 0 && ExpressiveCatalog.Discover(edgeRoot).Count == 0, "no helper means no online or expressive voices");
-        Directory.CreateDirectory(Path.GetDirectoryName(EdgeCatalog.PythonPath(edgeRoot))!); Directory.CreateDirectory(Path.GetDirectoryName(EdgeCatalog.ScriptPath(edgeRoot))!);
-        File.WriteAllText(EdgeCatalog.PythonPath(edgeRoot), ""); File.WriteAllText(EdgeCatalog.ScriptPath(edgeRoot), "");
-        var edgeFound = EdgeCatalog.Discover(edgeRoot);
-        Expect(edgeFound.Count == 6 && edgeFound.All(v => v.Name.Contains("Online (sends reply text to Microsoft)")) && edgeFound.Any(v => v.ShortName == "en-GB-SoniaNeural"), "Edge voices should be listed and clearly marked online");
-        var edgeArgs = EdgeCatalog.Arguments(edgeRoot, edgeFound[0], 0.95, "o.mp3");
-        Expect(edgeArgs[edgeArgs.ToList().IndexOf("--rate") + 1] == "-5" && edgeArgs[edgeArgs.ToList().IndexOf("--voice") + 1] == "en-US-AriaNeural", "Edge speed/voice arguments wrong");
-        Directory.Delete(edgeRoot, true);
-        Expect(EdgeCatalog.Classify(3, "REJECTED: Microsoft refused the connection (HTTP 403).\n").Contains("403") && EdgeCatalog.Classify(3, "").Contains("changed")
-            && EdgeCatalog.Classify(2, "OFFLINE: could not reach the Microsoft voice service (OSError).").Contains("could not reach") && EdgeCatalog.Classify(4, "").Contains("failed"), "Edge failures should map to clear messages");
-        tests.Add("Neural voice ranking (Kokoro default Heart, Piper then Windows fallback), Kokoro text prep/arguments/render, Windows fallback notice, cancellation without fallback, Piper discovery/arguments, settings migration, Esc/global stop shortcut rules, hotkey failure and real engine Stop latency; online (Edge) and Chatterbox voices: never automatic, Allow-online gating, fallback order Kokoro/Piper/Windows with one notice, name matching, discovery/marking, arguments and failure messages.");
+        var rich = new List<VoiceChoice> { zira, david, woman, neural, kokoroHeart, kokoroMichael };
+        Expect(VoicePicker.Choose(rich, null) == kokoroHeart && VoiceCommands.BestOfGender(rich, "male") == kokoroMichael, "Kokoro must be the automatic choice");
+        var fallbackPlan = VoiceEngine.Plan(rich, kokoroHeart.Id);
+        Expect(fallbackPlan[0] == kokoroHeart && fallbackPlan[1] == woman && fallbackPlan[2] == david, "Kokoro falls back to Piper, then Windows");
+        var fellBack = new List<string>(); var fallbackNotices = new List<string>();
+        VoiceEngine.SpeakPlanAsync(fallbackPlan, c => c == kokoroHeart ? throw new InvalidOperationException("engine failed") : Task.Run(() => fellBack.Add(c.Id)), fallbackNotices.Add).GetAwaiter().GetResult();
+        Expect(fellBack.SequenceEqual(new[] { woman.Id }) && fallbackNotices.Count == 1 && fallbackNotices[0].Contains("engine failed"), "a failed voice should fall back with one clear notice");
+        Expect(VoiceCommands.Match(rich, "use Michael") == kokoroMichael, "voice names should match loosely");
+        var legacy = Path.Combine(root, "data", "voice-settings.json"); Directory.CreateDirectory(Path.GetDirectoryName(legacy)!);
+        File.WriteAllText(legacy, "{\"Enabled\":true,\"Version\":99,\"AllowOnline\":true,\"VoiceId\":\"kokoro:af_heart\"}");
+        var legacyLoaded = VoiceSettings.Load(root); File.Delete(legacy);
+        Expect(legacyLoaded.Enabled && legacyLoaded.VoiceId == "kokoro:af_heart", "an old settings file with removed keys must still load");
+        tests.Add("Neural voice ranking (Kokoro default Heart, Piper then Windows fallback), Kokoro text prep/arguments/render, Windows fallback notice, cancellation without fallback, Piper discovery/arguments, settings migration (old files with removed keys still load), Esc/global stop shortcut rules, hotkey failure and real engine Stop latency; fallback order with one notice, name matching.");
     }
 
     private static void CheckComposer(string root, List<string> tests)

@@ -33,10 +33,11 @@ test("Cortana edition values equal the 0.15.7 literals and are the default", () 
   assert.ok(listEditions(repo).some(e => e.edition === "cortana"));
 });
 
-test("the Cortana supervisor prompt is byte-identical to 0.15.7", () => {
+// Pinned text: the 0.15.7 prompt minus the removed online-voice clause (online voices no longer exist).
+test("the Cortana supervisor prompt matches the pinned text", () => {
   const text = supervisorPrompt("PROJECT-TEXT", "R:\\root", undefined, "H:\\home");
-  assert.equal(text.length, 14873);
-  assert.equal(createHash("sha256").update(text).digest("hex"), "97064161a1aeee49f3e38b41694660267349ebd238cd38184923560ffdc8e9d4");
+  assert.equal(text.length, 14828);
+  assert.equal(createHash("sha256").update(text).digest("hex"), "7f26982d062c93aec401fe4843136f168a05b6febbe0da608adacbe4fffdb9d3");
 });
 
 test("worker notes keep the 0.15.7 provider rules for Copilot", () => {

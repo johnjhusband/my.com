@@ -8,7 +8,7 @@ using Windows.Media.SpeechSynthesis;
 
 namespace MyDot;
 
-/// <summary>A selectable voice; <c>Id</c> is prefixed by its engine (piper:, kokoro:, edge:, chatterbox:) or is a Windows voice id.</summary>
+/// <summary>A selectable voice; <c>Id</c> is prefixed by its engine (piper:, kokoro:) or is a Windows voice id.</summary>
 internal sealed record VoiceChoice(string Id, string Name, string Language, bool Male);
 
 /// <summary>Scales synthesis timeouts so slow machines finish a chunk instead of falling back.</summary>
@@ -71,9 +71,6 @@ internal sealed class VoiceSettings
     public uint StopKey { get; set; } = (uint)Keys.S;
     /// <summary>Display text of the stop-speaking hotkey.</summary>
     public string StopShortcut { get; set; } = "Ctrl+Alt+S";
-    // Online (Microsoft Edge) voices send the reply text to Microsoft; off unless the user turns it on.
-    /// <summary>Allows Edge online voices, which send reply text to Microsoft; off by default.</summary>
-    public bool AllowOnline { get; set; }
     // Speak the greeting once at each real app start (default ON); allowed even when spoken replies are off.
     /// <summary>Whether the greeting is spoken at app start, even when spoken replies are off.</summary>
     public bool GreetAtStartup { get; set; } = true;
@@ -330,14 +327,11 @@ internal static class VoicePicker
         return voices.OrderByDescending(Score).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase).First();
     }
 
-    /// <summary>Ranks a voice for automatic selection (higher is better); online voices score -1000 so they are never chosen automatically.</summary>
+    /// <summary>Ranks a voice for automatic selection (higher is better): Kokoro, then Piper, then Windows voices.</summary>
     internal static int Score(VoiceChoice v)
     {
-        // Online voices are never an automatic or gender-based choice; the user must pick one by name.
-        if (EdgeCatalog.IsOnline(v.Id)) return -1000;
         var score = 0;
-        if (v.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal)) score += 1800;
-        else if (v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)) score += 4000 + (v.Id == KokoroCatalog.DefaultId ? 500 : 0);
+        if (v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)) score += 4000 + (v.Id == KokoroCatalog.DefaultId ? 500 : 0);
         else if (v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal)) score += 2000;
         if (Regex.IsMatch(v.Name, "natural|neural|online", RegexOptions.IgnoreCase)) score += 1000;
         if (v.Language.StartsWith("en", StringComparison.OrdinalIgnoreCase)) score += 300;
@@ -743,8 +737,8 @@ internal sealed class KokoroText : IDisposable
 }
 
 // Local speech: Kokoro and Piper neural voices first, Windows OneCore voices (WinRT, offline) as fallback; played through NAudio.
-/// <summary>Synthesizes and plays speech: Kokoro and Piper neural voices, optional Chatterbox/Edge voices, and Windows voices as fallback; audio is played through NAudio.</summary>
-internal sealed class VoiceEngine : IDisposable
+/// <summary>Synthesizes and plays speech: Kokoro and Piper neural voices, with Windows voices as fallback; audio is played through NAudio.</summary>
+internal sealed class VoiceEngine
 {
     private readonly string root;
     /// <summary>Creates an engine rooted at the app folder.</summary>
@@ -754,24 +748,12 @@ internal sealed class VoiceEngine : IDisposable
     public IReadOnlyList<PiperVoice> PiperVoices() => PiperCatalog.Discover(root);
     /// <summary>Installed Kokoro voices.</summary>
     public IReadOnlyList<KokoroVoice> KokoroVoices() => KokoroCatalog.Discover(root);
-    /// <summary>Edge online voices, if the helper is installed.</summary>
-    public IReadOnlyList<EdgeVoice> EdgeVoices() => EdgeCatalog.Discover(root);
-    /// <summary>Installed Chatterbox voices.</summary>
-    public IReadOnlyList<ChatterboxVoice> ChatterboxVoices() => ExpressiveCatalog.Discover(root);
-    private ExpressiveServer? expressive;
-    private ExpressiveServer Expressive => expressive ??= new ExpressiveServer(root);
-    /// <summary>Shuts down the Chatterbox server if it was started.</summary>
-    public void Dispose() { expressive?.Dispose(); }
-    /// <summary>Starts the Chatterbox server in the background so it is warm when needed; no-op if no Chatterbox voice is installed.</summary>
-    public void PrewarmChatterbox() { if (ChatterboxVoices().Count > 0) Expressive.EnsureStarted(); }
 
-    /// <summary>Every available voice: Kokoro, Piper, Chatterbox, Edge, then Windows voices.</summary>
+    /// <summary>Every available voice: Kokoro, Piper, then Windows voices.</summary>
     public IReadOnlyList<VoiceChoice> Voices()
     {
         var all = KokoroVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)).ToList();
         all.AddRange(PiperVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)));
-        all.AddRange(ChatterboxVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)));
-        all.AddRange(EdgeVoices().Select(v => new VoiceChoice(v.Id, v.Name, v.Language, v.Male)));
         try
         {
             all.AddRange(SpeechSynthesizer.AllVoices
@@ -782,22 +764,16 @@ internal sealed class VoiceEngine : IDisposable
     }
 
     private static bool IsEngineVoice(VoiceChoice v) =>
-        v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal) || v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)
-        || v.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal) || EdgeCatalog.IsOnline(v.Id);
+        v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal) || v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal);
 
-    // Selected voice first (an online choice is skipped unless online voices are allowed). Fallback order: the expressive/online
-    // engines fall back to Kokoro, then Piper (female first), then Windows voices; Kokoro falls back to Piper, then Windows.
-    /// <summary>Returns the ordered list of voices to try: the selected voice (online ones only if allowed), then fallbacks as described above.</summary>
-    public static IReadOnlyList<VoiceChoice> Plan(IReadOnlyList<VoiceChoice> voices, string? savedId, bool allowOnline = false)
+    // Selected voice first. Kokoro falls back to Piper (female first), then Windows voices.
+    /// <summary>Returns the ordered list of voices to try: the selected voice, then fallbacks as described above.</summary>
+    public static IReadOnlyList<VoiceChoice> Plan(IReadOnlyList<VoiceChoice> voices, string? savedId)
     {
         var primary = VoicePicker.Choose(voices, savedId);
         if (primary == null) return Array.Empty<VoiceChoice>();
-        var plan = new List<VoiceChoice>();
-        if (!EdgeCatalog.IsOnline(primary.Id) || allowOnline) plan.Add(primary);
-        var fancy = EdgeCatalog.IsOnline(primary.Id) || primary.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal);
-        if (fancy && voices.Where(v => v.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)).OrderByDescending(VoicePicker.Score).FirstOrDefault() is { } kokoro)
-            plan.Add(kokoro);
-        if ((fancy || primary.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal))
+        var plan = new List<VoiceChoice> { primary };
+        if (primary.Id.StartsWith(KokoroCatalog.Prefix, StringComparison.Ordinal)
             && voices.Where(v => v.Id.StartsWith(PiperCatalog.Prefix, StringComparison.Ordinal)).OrderBy(v => v.Male).ThenByDescending(VoicePicker.Score).FirstOrDefault() is { } piper)
             plan.Add(piper);
         plan.AddRange(voices.Where(v => !IsEngineVoice(v) && v != primary).OrderByDescending(VoicePicker.Score).ThenBy(v => v.Name, StringComparer.OrdinalIgnoreCase));
@@ -824,109 +800,16 @@ internal sealed class VoiceEngine : IDisposable
         throw first!;
     }
 
-    /// <summary>Speaks the text with the selected voice, falling back through the plan; online voices are used only when allowed in the settings.</summary>
-    /// <param name="interactive">When true (test voice, samples), Chatterbox is waited for while it warms up instead of falling back at once.</param>
-    public async Task SpeakAsync(string text, VoiceSettings settings, CancellationToken token, Action<string>? notice = null, bool interactive = false)
+    /// <summary>Speaks the text with the selected voice, falling back through the plan.</summary>
+    public async Task SpeakAsync(string text, VoiceSettings settings, CancellationToken token, Action<string>? notice = null)
     {
         var voices = Voices();
-        var chosen = VoicePicker.Choose(voices, settings.VoiceId);
-        if (chosen != null && EdgeCatalog.IsOnline(chosen.Id) && !settings.AllowOnline)
-            notice?.Invoke($"The online voice {VoiceCommands.FirstName(chosen)} is not used because \"Allow online voices\" is off (Settings > Voice settings); a local voice speaks instead.");
         var piper = PiperVoices().ToDictionary(v => v.Id);
         var kokoro = KokoroVoices().ToDictionary(v => v.Id);
-        var chatterbox = ChatterboxVoices().ToDictionary(v => v.Id);
-        var edge = EdgeVoices().ToDictionary(v => v.Id);
-        await SpeakPlanAsync(Plan(voices, settings.VoiceId, settings.AllowOnline), choice =>
+        await SpeakPlanAsync(Plan(voices, settings.VoiceId), choice =>
             kokoro.TryGetValue(choice.Id, out var k) ? SpeakKokoroAsync(k, text, settings, token)
             : piper.TryGetValue(choice.Id, out var p) ? SpeakPiperAsync(p, text, settings, token)
-            : chatterbox.TryGetValue(choice.Id, out var c) ? SpeakChatterboxAsync(c, text, settings, token, interactive)
-            : edge.TryGetValue(choice.Id, out var ev) ? (settings.AllowOnline ? SpeakEdgeAsync(ev, text, settings, token) : throw new InvalidOperationException("Online voices are turned off."))
             : SpeakWindowsAsync(choice, text, settings, token), notice);
-    }
-
-    // Renders an Edge online voice to an MP3 file (also used by playback). Only the supplied text leaves the machine.
-    /// <summary>Renders text to an MP3 through the Edge helper process (75 s base timeout); throws TimeoutException, or InvalidOperationException with a classified message on failure.</summary>
-    public async Task RenderEdgeAsync(EdgeVoice voice, string text, double speed, string mp3Path, CancellationToken token)
-    {
-        var exe = EdgeCatalog.PythonPath(root);
-        var info = new ProcessStartInfo(exe)
-        {
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root,
-            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(false),
-        };
-        info.Environment["PYTHONIOENCODING"] = "utf-8";
-        foreach (var arg in EdgeCatalog.Arguments(root, voice, speed, mp3Path)) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("The Edge voice helper could not start.");
-        using var registration = token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
-        using var watchdog = CancellationTokenSource.CreateLinkedTokenSource(token);
-        watchdog.CancelAfter(VoiceTimeouts.Of(75));
-        using var kill = watchdog.Token.Register(() => { try { process.Kill(true); } catch (Exception) { /* already exited */ } });
-        var errors = process.StandardError.ReadToEndAsync();
-        _ = process.StandardOutput.ReadToEndAsync();
-        await process.StandardInput.WriteAsync(text);
-        process.StandardInput.Close();
-        await process.WaitForExitAsync(CancellationToken.None);
-        token.ThrowIfCancellationRequested();
-        if (watchdog.IsCancellationRequested) throw new TimeoutException("The Microsoft online voice service took too long.");
-        if (process.ExitCode != 0 || !File.Exists(mp3Path) || new FileInfo(mp3Path).Length < 200)
-            throw new InvalidOperationException(EdgeCatalog.Classify(process.ExitCode == 0 ? 4 : process.ExitCode, await errors));
-    }
-
-    private async Task SpeakEdgeAsync(EdgeVoice voice, string text, VoiceSettings settings, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var mp3 = Path.Combine(Path.GetTempPath(), $"myDot-edge-{Guid.NewGuid():N}.mp3");
-        try
-        {
-            await RenderEdgeAsync(voice, text, settings.Speed, mp3, token);
-            token.ThrowIfCancellationRequested();
-            using var reader = new Mp3FileReader(mp3);
-            await PlayAsync(reader, token, (float)Math.Clamp(settings.Volume, 0, 1));
-        }
-        finally { try { File.Delete(mp3); } catch (IOException) { /* temp file */ } }
-    }
-
-    // Automatic replies never wait for the engine to warm up (they fall back at once); Test voice and samples wait.
-    private async Task SpeakChatterboxAsync(ChatterboxVoice voice, string text, VoiceSettings settings, CancellationToken token, bool interactive)
-    {
-        token.ThrowIfCancellationRequested();
-        var server = Expressive;
-        if (!server.IsReady)
-        {
-            server.EnsureStarted();
-            if (!interactive) throw new InvalidOperationException("Chatterbox is still warming up (about 45 seconds the first time after it is chosen)");
-            await server.WaitReadyAsync(TimeSpan.FromSeconds(180), token);
-        }
-        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, VoiceTimeouts.Of(60), token))
-        {
-            try
-            {
-                using var reader = new WaveFileReader(path);
-                await PlayAsync(reader, token, (float)Math.Clamp(settings.Volume, 0, 1));
-            }
-            finally { try { File.Delete(path); } catch (IOException) { /* removed with the request */ } }
-        }
-    }
-
-    // Silent render of a Chatterbox voice for checks: returns per-sentence timing, nothing is played.
-    /// <summary>Renders text to per-sentence WAV files in <paramref name="folder"/> without playing them, returning for each the elapsed seconds since start and the audio length in seconds.</summary>
-    public async Task<List<(double Elapsed, double Seconds)>> RenderChatterboxAsync(ChatterboxVoice voice, string text, string folder, CancellationToken token)
-    {
-        var server = Expressive;
-        server.EnsureStarted();
-        await server.WaitReadyAsync(TimeSpan.FromSeconds(240), token);
-        var clock = Stopwatch.StartNew();
-        var result = new List<(double, double)>();
-        var index = 0;
-        await foreach (var path in server.SynthesizeAsync(text, voice.Exaggeration, voice.Cfg, VoiceTimeouts.Of(90), token))
-        {
-            using var reader = new WaveFileReader(path);
-            var seconds = reader.TotalTime.TotalSeconds; reader.Dispose();
-            File.Copy(path, Path.Combine(folder, $"{voice.Id[ExpressiveCatalog.Prefix.Length..]}-{index++}.wav"), true);
-            result.Add((clock.Elapsed.TotalSeconds, seconds));
-        }
-        return result;
     }
 
     // Renders a Kokoro voice to a WAV file with the same arguments used for playback (samples and checks).
@@ -1165,14 +1048,13 @@ internal sealed class VoiceController
     /// <summary>The voice that would be used for the current settings.</summary>
     public VoiceChoice? Selected() => VoicePicker.Choose(engine.Voices(), Settings.VoiceId);
 
-    /// <summary>Adopts and saves new settings; stops speech if disabled and prewarms Chatterbox if it is selected.</summary>
+    /// <summary>Adopts and saves new settings; stops speech if disabled.</summary>
     public void Apply(VoiceSettings next)
     {
         Settings = next;
         VoiceTimeouts.Favor = next.FavorCompleteness;
         next.Save(Root);
         if (!next.Enabled) Stop();
-        else if (Selected()?.Id.StartsWith(ExpressiveCatalog.Prefix, StringComparison.Ordinal) == true) { try { engine.PrewarmChatterbox(); } catch (Exception) { /* falls back when speaking */ } }
         StateChanged?.Invoke();
     }
 
@@ -1227,11 +1109,11 @@ internal sealed class VoiceController
     public Task TestAsync(VoiceSettings candidate)
     {
         Stop();
-        return SpeakOneAsync("Hello John. This is my voice. All systems are running.", candidate, report: true, interactive: true);
+        return SpeakOneAsync("Hello John. This is my voice. All systems are running.", candidate, report: true);
     }
 
-    /// <summary>Stops speech and releases the engine.</summary>
-    public void Shutdown() { Stop(); engine.Dispose(); }
+    /// <summary>Stops any speech in progress.</summary>
+    public void Shutdown() { Stop(); }
 
     private async Task Pump()
     {
@@ -1279,7 +1161,7 @@ internal sealed class VoiceController
                     var candidate = Settings.Copy();
                     candidate.VoiceId = voice.Id;
                     candidate.Enabled = true;
-                    await SpeakOneAsync(VoiceCommands.SampleText(voice), candidate, report: true, epoch, interactive: true);
+                    await SpeakOneAsync(VoiceCommands.SampleText(voice), candidate, report: true, epoch);
                 }
             }
             finally { lock (gate) pumping = false; StateChanged?.Invoke(); }
@@ -1313,7 +1195,7 @@ internal sealed class VoiceController
         finally { lock (gate) { if (ReferenceEquals(current, source)) current = null; } StateChanged?.Invoke(); }
     }
 
-    private async Task SpeakOneAsync(string text, VoiceSettings settings, bool report, long? epoch = null, bool interactive = false)
+    private async Task SpeakOneAsync(string text, VoiceSettings settings, bool report, long? epoch = null)
     {
         using var source = new CancellationTokenSource();
         lock (gate)
@@ -1330,7 +1212,7 @@ internal sealed class VoiceController
                 if (reportedFallback) return;
                 reportedFallback = true;
                 this.report(message);
-            }, interactive);
+            });
         }
         catch (OperationCanceledException) { }
         catch (Exception e) when (report)

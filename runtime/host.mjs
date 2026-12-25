@@ -283,7 +283,7 @@ async function getSupervisor() {
       { path: { type: "string" } }, ["path"], ({ path }) => listDirectory(path, homedir(), root, engine.extraReadPaths(root))),
     tool("list_harnesses", "Return honest harness capabilities and currently registered eligible Microsoft connectors.", {}, [],
       () => ({ harnesses, registeredMicrosoftConnectors: engine.registeredConnectors() })),
-    tool("list_voices", "List the installed text-to-speech voices (id, name, gender, online, selected) and the current speed, volume, on/off and allowOnline state of the app's voice. Online (Microsoft Edge) voices send reply text to Microsoft and only work when the user has turned on Allow online voices in Settings; you cannot change that toggle.", {}, [],
+    tool("list_voices", "List the installed text-to-speech voices (id, name, gender, selected) and the current speed, volume and on/off state of the app's voice. All voices are local.", {}, [],
       () => appCall("list")),
     tool("set_voice", "Change the app's speaking voice, speed or volume now (saved and applied immediately). Name matching is loose (heart, emma, ryan, zira...). Provide any of the fields.",
       {

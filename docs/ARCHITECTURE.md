@@ -87,7 +87,7 @@ flowchart TB
 | Runtime link | `RuntimeBridge.cs`, `ProcessTree.cs` | Starts `node.exe runtime\host.mjs <root>` inside a kill-on-close job object, exchanges JSON lines, reports runtime memory. |
 | Listening | `ListeningController.cs`, `ListeningVad.cs`, `WakeWord.cs`, `WakeDelivery.cs`, `KeywordVote.cs`, `MeetingMonitor.cs`, `ListeningLog.cs`, `ListeningSettings.cs`, `MainForm.Listening.cs` | Capture, voice-activity detection, local Whisper, wake matching, request collection, meeting policy, encrypted log, privacy state. |
 | Speech to text | `Speech.cs`, `SpeechProfiles.cs`, `SpeechChecks.cs`, `SpeechResidency.cs`, `DictationChunker.cs`, `MicrophoneEndpoint.cs` | Whisper via Foundry, idle unload with buffering, long-dictation chunking, input level. |
-| Voice output | `Voice.cs`, `VoiceEngines.cs` | Text clean-up, chunking, pipelined synthesis (Kokoro, Piper, Windows, optional Edge and Chatterbox), playback and stop rules. |
+| Voice output | `Voice.cs` | Text clean-up, chunking, pipelined synthesis (Kokoro, Piper, Windows; all local), playback and stop rules. |
 | Screen | `ScreenLook.cs`, `ScreenRedaction.cs`, `MainForm.Screen.cs` | Capture, local redaction, OCR, window blocklist. |
 | Control UI | `MainForm.Control.cs` | Consent dialog, activity feed, kill switch for computer control. |
 | Updates | `SoftwareUpdate.cs`, `UpdateSafety.cs`, `StartupRegistration.cs` | Staged install trigger, healthy marker, rollback launch, sign-in startup entry. |

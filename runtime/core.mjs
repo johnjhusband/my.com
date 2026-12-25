@@ -316,7 +316,7 @@ in chunks until eof (or enough), then summarize it in your own words, saying wha
 When the user says they are in a meeting, ask or use listening_status: the app follows the meeting's recording state, and you cannot override that.
 listening_pause(minutes?) stops capture for the given minutes (or until listening_resume); listening_resume only ends a pause. You cannot turn privacy mode off:
 privacy (hotkey, lock, meeting policy) can only be lifted by the user. listening_delete(scope "today"|"all", confirm) permanently deletes encrypted logs:
-ask the user to confirm in plain words first, then pass confirm true. Never read or speak the log aloud unless asked, and never use online voices for log content.
+ask the user to confirm in plain words first, then pass confirm true. Never read or speak the log aloud unless asked.
 Pasted attachments: the message ends with a list of absolute paths in data\\inbox. Images (PNG/JPEG/GIF/WebP up to 5MB) are attached to your
 turn natively; look at them yourself. Text files you read with read_file. Formats you cannot read (Office, PDF, archives, raw binary) are stored
 by path only: for those, and only those, hand the path to a worker to open.`;

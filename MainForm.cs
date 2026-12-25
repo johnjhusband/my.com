@@ -1341,10 +1341,8 @@ internal sealed partial class MainForm : Form
             var voices = voice.Voices();
             object State() => new
             {
-                voices = voices.Select(v => new { id = v.Id, name = v.Name, gender = v.Male ? "male" : "female", online = EdgeCatalog.IsOnline(v.Id), selected = v.Id == voice.Selected()?.Id }).ToArray(),
-                speed = voice.Settings.Speed, volume = voice.Settings.Volume, enabled = voice.Settings.Enabled,
-                allowOnline = voice.Settings.AllowOnline,
-                note = "Online voices send only the reply text to Microsoft and work only when the user turns on Settings > Voice settings > Allow online voices (you cannot change that)."
+                voices = voices.Select(v => new { id = v.Id, name = v.Name, gender = v.Male ? "male" : "female", selected = v.Id == voice.Selected()?.Id }).ToArray(),
+                speed = voice.Settings.Speed, volume = voice.Settings.Volume, enabled = voice.Settings.Enabled
             };
             switch (action)
             {
@@ -1356,8 +1354,6 @@ internal sealed partial class MainForm : Form
                     if (changes.Count == 0) throw new ArgumentException("Nothing to change: give a voice, gender, speed, volume or enabled.");
                     voice.Apply(next);
                     voiceOn.Checked = voice.Settings.Enabled;
-                    if (voices.FirstOrDefault(v => v.Id == next.VoiceId) is { } picked && EdgeCatalog.IsOnline(picked.Id) && !next.AllowOnline)
-                        changes.Add("online voices are not allowed yet: a local voice speaks until the user turns on Allow online voices in Settings > Voice settings");
                     result = new { applied = changes, state = State() };
                     break;
                 }
@@ -1365,10 +1361,8 @@ internal sealed partial class MainForm : Form
                 {
                     var name = Str("name") ?? "";
                     List<VoiceChoice> targets;
-                    if (name.Trim().Equals("all", StringComparison.OrdinalIgnoreCase)) targets = voices.Where(v => voice.Settings.AllowOnline || !EdgeCatalog.IsOnline(v.Id)).ToList();
+                    if (name.Trim().Equals("all", StringComparison.OrdinalIgnoreCase)) targets = voices.ToList();
                     else targets = new List<VoiceChoice> { VoiceCommands.Match(voices, name) ?? throw new ArgumentException($"No installed voice matches \"{name}\". Installed: {string.Join(", ", voices.Select(VoiceCommands.FirstName))}.") };
-                    if (targets.Any(t => EdgeCatalog.IsOnline(t.Id)) && !voice.Settings.AllowOnline)
-                        throw new InvalidOperationException("That is an online voice and \"Allow online voices\" is off. Ask the user to turn it on in Settings > Voice settings.");
                     if (!voice.StartSamples(targets))
                         throw new InvalidOperationException("Not speaking: the microphone is open or transcribing. Close it first.");
                     result = new { speaking = targets.Select(t => t.Name).ToArray(), note = "Playing now; Stop, Esc or Ctrl+Alt+S ends it." };
@@ -1392,7 +1386,7 @@ internal sealed partial class MainForm : Form
         new()
         {
             Enabled = enabled ?? s.Enabled, VoiceId = s.VoiceId, Speed = s.Speed, Volume = s.Volume,
-            StopModifiers = s.StopModifiers, StopKey = s.StopKey, StopShortcut = s.StopShortcut, Version = s.Version, AllowOnline = s.AllowOnline, GreetAtStartup = s.GreetAtStartup, FavorCompleteness = s.FavorCompleteness
+            StopModifiers = s.StopModifiers, StopKey = s.StopKey, StopShortcut = s.StopShortcut, Version = s.Version, GreetAtStartup = s.GreetAtStartup, FavorCompleteness = s.FavorCompleteness
         };
 
     private void ShowVoiceSettings()
@@ -1402,7 +1396,6 @@ internal sealed partial class MainForm : Form
         var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 9, Padding = new Padding(14) };
         table.ColumnStyles.Add(new(SizeType.Absolute, 90)); table.ColumnStyles.Add(new(SizeType.Percent, 100));
         var enabled = new CheckBox { Text = "Speak supervisor replies aloud", Checked = voice.Settings.Enabled, AutoSize = true };
-        var online = new CheckBox { Text = "Allow online voices (sends spoken reply text to Microsoft; off = local voices only)", Checked = voice.Settings.AllowOnline, AutoSize = true };
         var greet = new CheckBox { Text = "Speak a greeting at startup", Checked = voice.Settings.GreetAtStartup, AutoSize = true };
         var complete = new CheckBox { Text = "Favor completeness over speed (waits longer for slow voices instead of falling back)", Checked = voice.Settings.FavorCompleteness, AutoSize = true };
         var choices = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, AccessibleName = "Voice" };
@@ -1411,11 +1404,11 @@ internal sealed partial class MainForm : Form
         if (voice.Selected() is { } current) choices.SelectedItem = voices.FirstOrDefault(v => v.Id == current.Id);
         var speed = new TrackBar { Minimum = 50, Maximum = 180, TickFrequency = 10, Value = (int)Math.Round(voice.Settings.Speed * 100), Dock = DockStyle.Fill, AccessibleName = "Speaking speed" };
         var volume = new TrackBar { Minimum = 0, Maximum = 100, TickFrequency = 10, Value = (int)Math.Round(voice.Settings.Volume * 100), Dock = DockStyle.Fill, AccessibleName = "Speaking volume" };
-        var note = new Label { Dock = DockStyle.Fill, AutoSize = false, Text = voices.Count == 0 ? "No text-to-speech voice is installed. Replies stay on screen." : $"{voices.Count} voice(s). Kokoro (default: Heart) is preferred, then Piper, then Windows voices as fallback. Chatterbox is a heavier local GPU voice that takes about 45 s to warm up and falls back to Kokoro meanwhile. \"Online\" voices send only the reply text to Microsoft and are used only when allowed above; otherwise or if offline a local voice speaks. Stop: Esc, the STOP TALKING button, or {voice.Settings.StopShortcut} anywhere." };
+        var note = new Label { Dock = DockStyle.Fill, AutoSize = false, Text = voices.Count == 0 ? "No text-to-speech voice is installed. Replies stay on screen." : $"{voices.Count} voice(s). Kokoro (default: Heart) is preferred, then Piper, then Windows voices as fallback. Stop: Esc, the STOP TALKING button, or {voice.Settings.StopShortcut} anywhere." };
         VoiceSettings Candidate()
         {
             var c = Clone(voice.Settings);
-            c.Enabled = enabled.Checked; c.AllowOnline = online.Checked; c.GreetAtStartup = greet.Checked; c.FavorCompleteness = complete.Checked; c.VoiceId = (choices.SelectedItem as VoiceChoice)?.Id;
+            c.Enabled = enabled.Checked; c.GreetAtStartup = greet.Checked; c.FavorCompleteness = complete.Checked; c.VoiceId = (choices.SelectedItem as VoiceChoice)?.Id;
             c.Speed = speed.Value / 100.0; c.Volume = volume.Value / 100.0;
             return c;
         }
@@ -1431,7 +1424,6 @@ internal sealed partial class MainForm : Form
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         buttons.Controls.Add(cancel); buttons.Controls.Add(save); buttons.Controls.Add(test);
         table.Controls.Add(enabled, 0, 0); table.SetColumnSpan(enabled, 2);
-        table.Controls.Add(online, 0, 1); table.SetColumnSpan(online, 2);
         table.Controls.Add(new Label { Text = "Voice", AutoSize = true, Margin = new Padding(0, 8, 0, 0) }, 0, 3); table.Controls.Add(choices, 1, 3);
         table.Controls.Add(greet, 0, 2); table.SetColumnSpan(greet, 2);
         table.Controls.Add(complete, 0, 8); table.SetColumnSpan(complete, 2);
