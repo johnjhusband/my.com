@@ -1,11 +1,15 @@
+// Wake-name matching for non-default editions.
+
 namespace MyDot;
 
 // Wake matching for non-default editions: the edition's wake names, exactly, at the start of a segment or clause (optionally after a
 // filler such as "hey"). The default edition keeps the tuned Cortana matcher in WakeWord.
+/// <summary>Matches the current edition's wake names at the start of a transcript.</summary>
 internal static class EditionWake
 {
     private static readonly string[] Fillers = ["hey", "hi", "ok", "okay", "hello", "yo"];
 
+    /// <summary>Returns the matched wake name and the remaining request text, or null if the text does not start with a wake name.</summary>
     public static WakeMatch? Match(string text)
     {
         var i = SkipNonWord(text, 0);

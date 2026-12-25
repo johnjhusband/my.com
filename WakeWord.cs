@@ -1,17 +1,23 @@
+// Wake-name recognition and the live wake-state tracker for always-on listening.
+
 using System.Text;
 
 namespace MyDot;
 
+/// <summary>A wake name found at the start of a segment; <c>Request</c> is the text after it and <c>End</c> is the index just past the name.</summary>
 internal sealed record WakeMatch(string Name, string Request, int End = 0);
+/// <summary>A wake name hit within a segment, with the request text and a short reason describing how it matched.</summary>
 internal sealed record WakeHit(string Name, string Request, string Reason);
 
 // Wake-name recognition at the START of a transcribed segment (Match) or of any sentence/clause (MatchAll). Pure and self-tested.
+/// <summary>Stateless wake-name matcher. Non-default editions use exact names; the default edition uses a tolerant matcher for Whisper mis-hearings.</summary>
 internal static class WakeWord
 {
     private static readonly HashSet<string> Fillers = new(StringComparer.OrdinalIgnoreCase) { "hey", "hi", "ok", "okay", "hello", "yo" };
 
     // Every wake name at the start of a sentence or clause. The request is the rest of that sentence; a bare name borrows the
     // next sentence. Merged utterances ("Of course, Anna. What time is it?") therefore still produce requests.
+    /// <summary>Returns every wake hit at the start of a sentence or clause in <paramref name="text"/>; empty for blank input.</summary>
     public static List<WakeHit> MatchAll(string? text)
     {
         var hits = new List<WakeHit>();
@@ -61,6 +67,7 @@ internal static class WakeWord
         }
     }
 
+    /// <summary>Matches a wake name at the start of the whole segment (optionally after a filler such as "hey"); null if none.</summary>
     public static WakeMatch? Match(string? text) => Match(text, true);
 
     // Good-time (a mishearing of "Cortana,") is only trusted at the very start of a segment.
@@ -97,6 +104,7 @@ internal static class WakeWord
         return null;
     }
 
+    /// <summary>Speech-recognition vocabulary hint for the current edition.</summary>
     public static string VocabularyPrompt => Edition.Current.VocabularyPrompt;
 
     private static readonly HashSet<string> AnnaWords = new() { "anna", "ana", "anah", "annah", "hanna", "hana" };
@@ -176,18 +184,25 @@ internal static class WakeWord
     }
 }
 
+/// <summary>What a live segment means for the wake tracker: nothing, a request, or "armed" (wake name heard, request expected next).</summary>
 internal enum WakeKind { None, Request, Armed }
+/// <summary>Outcome of <see cref="WakeTracker.Process"/>: the kind and, for a request, its text.</summary>
 internal sealed record WakeDecision(WakeKind Kind, string Request = "");
+/// <summary>Outcome of <see cref="WakeTracker.ProcessSegment"/>: all requests in the segment, whether the tracker is now armed, and a match reason.</summary>
 internal sealed record WakeSegmentResult(List<WakeHit> Requests, bool Armed, string Reason);
 
 // Live-segment wake state. Only live transcription results are ever given to Process; logs are never replayed through it.
+/// <summary>Tracks wake state across live segments: armed state, de-duplication of repeats, and the follow-up conversation window. Thread-safe except where noted.</summary>
 internal sealed class WakeTracker
 {
+    /// <summary>How long after being armed the next segment counts as the request.</summary>
     public static readonly TimeSpan Window = TimeSpan.FromSeconds(8);
+    /// <summary>Identical or contained repeat requests within this span are dropped.</summary>
     public static readonly TimeSpan DedupeWindow = TimeSpan.FromSeconds(10);
     private DateTimeOffset? armedAt;
     private readonly List<(string[] Words, DateTimeOffset At)> recent = new();
 
+    /// <summary>True while armed (not synchronized).</summary>
     public bool Armed => armedAt != null;
 
     private readonly object gate = new();
@@ -196,6 +211,7 @@ internal sealed class WakeTracker
     private TimeSpan followUpLength;
 
     // After a wake request is delivered the tracker waits for the reply to finish; ReplyFinished then opens the window.
+    /// <summary>Opens the follow-up window for <paramref name="length"/> from <paramref name="now"/>, but only if a request was delivered and its reply was awaited.</summary>
     public void ReplyFinished(DateTimeOffset now, TimeSpan length)
     {
         lock (gate)
@@ -213,11 +229,13 @@ internal sealed class WakeTracker
         lock (gate) { if (followUpUntil != null && until + followUpLength > followUpUntil) followUpUntil = until + followUpLength; }
     }
 
+    /// <summary>True if the follow-up window is open at <paramref name="now"/>.</summary>
     public bool FollowUpActive(DateTimeOffset now) { lock (gate) return followUpUntil is { } until && now <= until; }
 
     // Privacy, lock, pause, meeting and the setting going to 0 all end the conversation window.
     public void CancelFollowUp() { lock (gate) { awaitingReply = false; followUpUntil = null; } }
 
+    /// <summary>Single-request convenience over <see cref="ProcessSegment"/>: returns the first request, or Armed/None.</summary>
     public WakeDecision Process(string text, DateTimeOffset now)
     {
         var result = ProcessSegment(text, now);
@@ -225,6 +243,7 @@ internal sealed class WakeTracker
         return new WakeDecision(result.Armed ? WakeKind.Armed : WakeKind.None);
     }
 
+    /// <summary>Evaluates one live transcribed segment. Any request found starts waiting for the reply to finish and closes the current follow-up window.</summary>
     public WakeSegmentResult ProcessSegment(string text, DateTimeOffset now)
     {
         lock (gate)
@@ -298,7 +317,9 @@ internal sealed class WakeTracker
     }
 
     // The keyword/VAD vote heard the wake word that the text matcher missed: the next segment inside the window is the request.
+    /// <summary>Arms the tracker (if not already armed) so the next segment inside <see cref="Window"/> is treated as the request.</summary>
     public void ArmFromVote(DateTimeOffset now) { lock (gate) { if (armedAt == null) armedAt = now; } }
 
+    /// <summary>Clears the armed state and the repeat history; the follow-up window is not affected.</summary>
     public void Reset() { lock (gate) { armedAt = null; recent.Clear(); } }
 }

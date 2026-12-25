@@ -1,3 +1,5 @@
+// Always-on listening controller: microphone capture, VAD, local Whisper transcription, encrypted log and wake handling.
+
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -7,44 +9,61 @@ using NAudio.Wave;
 
 namespace MyDot;
 
+/// <summary>Effective state of always-on listening.</summary>
 internal enum ListenState { Off, NeedsConsent, Listening, Private, Paused, InMeeting, Dictating, NoMic }
 
+/// <summary>Speech-to-text used for captured segments.</summary>
 internal interface IListenTranscriber
 {
+    /// <summary>True when the model is loaded and can transcribe; segments stay queued while false.</summary>
     bool Ready { get; }
+    /// <summary>Transcribes a 16 kHz mono WAV file and returns the text; may block.</summary>
     string Transcribe(string wavPath, CancellationToken token);
+    /// <summary>Engine name reported in the status file.</summary>
     string Engine => "whisper";
+    /// <summary>Optional engine detail reported in the status file.</summary>
     string EngineDetail => "";
 }
 
+/// <summary>Transcriber backed by the local Whisper model (<see cref="LocalSpeech"/>), biased with the edition's wake-word vocabulary.</summary>
 internal sealed class LocalSpeechTranscriber(LocalSpeech speech) : IListenTranscriber
 {
     public bool Ready => speech.Ready;
     public string Transcribe(string wavPath, CancellationToken token) => speech.TranscribeAsync(wavPath, token, WakeWord.VocabularyPrompt).GetAwaiter().GetResult();
 }
 
+/// <summary>Dependencies and paths for <see cref="ListeningController"/>; fakes can be supplied for tests.</summary>
 internal sealed class ListeningOptions
 {
     public required string Directory { get; init; }       // data\listening
     public required string SettingsPath { get; init; }    // data\listening-settings.json
     public required string StatusPath { get; init; }      // data\listening-status.json
+    /// <summary>Opens the microphone capture endpoint.</summary>
     public required Func<IMicrophoneEndpoint> OpenEndpoint { get; init; }
+    /// <summary>Returns the current default capture device id, or null if unknown.</summary>
     public Func<string?> DefaultDeviceId { get; init; } = () => null;
     public required IListenTranscriber Transcriber { get; init; }
     public required IMeetingProbe Meeting { get; init; }
+    /// <summary>True while the app itself is speaking; heard segments are then not treated as wake requests.</summary>
     public Func<bool> AppSpeaking { get; init; } = () => false;
+    /// <summary>True during push-to-talk dictation, which pauses listening and transcription.</summary>
     public Func<bool> Dictating { get; init; } = () => false;
+    /// <summary>Clock, replaceable in tests.</summary>
     public Func<DateTimeOffset> Now { get; init; } = () => DateTimeOffset.Now;
+    /// <summary>When false, no worker thread or timer is started (tests drive the controller directly).</summary>
     public bool StartWorker { get; init; } = true;
+    /// <summary>Called with the final request text when a wake request is ready to deliver.</summary>
     public Action<string>? OnWake { get; init; }
     // Optional keyword-spotter + Silero vote (null when the setting is off or models are missing).
     public Func<short[], bool>? WakeVote { get; init; }
 }
 
+/// <summary>Current listening state with its display label and a detail string.</summary>
 internal sealed record ListenStatusInfo(ListenState State, string Label, string Detail);
 
 // Always-on listening: capture -> VAD -> bounded queue -> local Whisper -> encrypted log. UI-agnostic and self-tested with fakes.
 // Transcripts are only ever DATA. The single path to a request is WakeTracker on a LIVE segment.
+/// <summary>Runs always-on listening: audio is processed locally, every transcribed segment is written to the encrypted log, and only live wake matches become requests.</summary>
 internal sealed class ListeningController : IDisposable
 {
     private const int QueueLimit = 8;
@@ -101,17 +120,26 @@ internal sealed class ListeningController : IDisposable
     private DateTimeOffset lastBlock, lastSegmentAt;
     private string lastError = "";
 
+    /// <summary>Raised when the state or an open request changes.</summary>
     public event Action? StateChanged;
+    /// <summary>The encrypted transcript log.</summary>
     public ListeningLog Log => log;
+    /// <summary>Current listening state.</summary>
     public ListenState State { get { lock (sync) return state; } }
+    /// <summary>Current state with label and detail.</summary>
     public ListenStatusInfo Info { get { lock (sync) return new(state, Label(state), detail); } }
+    /// <summary>True while a microphone capture is open.</summary>
     public bool StreamOpen { get { lock (sync) return capture != null; } }
     // True once Reconcile has decided the first listening state (used by the post-update health check).
     public bool Initialised { get; private set; }
+    /// <summary>Segments waiting for transcription.</summary>
     public int QueueDepth { get { lock (queue) return queue.Count; } }
+    /// <summary>Count of segments dropped because the queue was full.</summary>
     public long Dropped => Interlocked.Read(ref dropped);
+    /// <summary>The live settings object (changes should go through <see cref="Configure"/>).</summary>
     public ListeningSettings Settings { get { lock (sync) return settings; } }
 
+    /// <summary>Loads settings, cleans temporary files, applies log retention and, unless <see cref="ListeningOptions.StartWorker"/> is false, starts the transcription worker and a 500 ms reconcile timer.</summary>
     public ListeningController(ListeningOptions options)
     {
         o = options;
@@ -138,7 +166,9 @@ internal sealed class ListeningController : IDisposable
     // True while a wake request is open and the rest of the sentence is still being collected.
     public bool RequestOpen { get { lock (sync) return state == ListenState.Listening && pendingText != null; } }
 
+    /// <summary>How long raw VAD energy may defer a pending request past the last transcribed speech when the text looks unfinished.</summary>
     internal static readonly TimeSpan VadHoldLimit = TimeSpan.FromSeconds(6);
+    /// <summary>The same deferral when the pending text ends a sentence (. ? !).</summary>
     internal static readonly TimeSpan VadHoldComplete = TimeSpan.FromSeconds(0.5);
 
     private TimeSpan EndPause => TimeSpan.FromSeconds(Math.Clamp(settings.RequestEndSeconds, 0, 30));
@@ -146,6 +176,7 @@ internal sealed class ListeningController : IDisposable
     private void CancelPendingLocked() { pendingText = null; pendingReason = ""; }
 
     // Submits the open request as one combined turn once the speaker has paused long enough (or after 60 s).
+    /// <summary>Delivers an open request through <see cref="ListeningOptions.OnWake"/> once speech has paused for the configured request-end time, or after <see cref="ListeningSettings.MaxRequestSeconds"/>; cancels it if listening is no longer active.</summary>
     public void PollRequest()
     {
         string? send;
@@ -189,6 +220,7 @@ internal sealed class ListeningController : IDisposable
     public bool FollowUpActive { get { lock (sync) return state == ListenState.Listening && wake.FollowUpActive(o.Now()); } }
 
     // Called when the supervisor's reply to a wake request is finished.
+    /// <summary>Opens the follow-up window (capped at 600 s) if listening and the follow-up setting is above 0, then re-evaluates state.</summary>
     public void ReplyFinished()
     {
         int seconds;
@@ -197,6 +229,7 @@ internal sealed class ListeningController : IDisposable
         Reconcile(false);
     }
 
+    /// <summary>Upper-case status label for a state, as shown in the UI.</summary>
     public static string Label(ListenState s) => s switch
     {
         ListenState.Listening => "LISTENING",
@@ -213,8 +246,10 @@ internal sealed class ListeningController : IDisposable
 
     // ---- commands -------------------------------------------------------------------------------------------
 
+    /// <summary>Turns the Listening setting on or off and persists it.</summary>
     public void SetEnabled(bool on) { lock (sync) { settings.Enabled = on; Save(); } Reconcile(false); }
 
+    /// <summary>Flips privacy mode (clearing any timed pause when turning it on) and returns the new value.</summary>
     public bool TogglePrivacy()
     {
         bool now;
@@ -223,8 +258,10 @@ internal sealed class ListeningController : IDisposable
         return now;
     }
 
+    /// <summary>Sets privacy mode explicitly; no-op if unchanged.</summary>
     public void SetPrivacy(bool on) { lock (sync) { if (settings.Privacy == on) return; settings.Privacy = on; Save(); } Reconcile(false); }
 
+    /// <summary>Pauses listening for <paramref name="minutes"/> (capped at 720), or indefinitely when null or not positive.</summary>
     public void Pause(double? minutes)
     {
         lock (sync)
@@ -239,10 +276,13 @@ internal sealed class ListeningController : IDisposable
     // Ends a pause only; privacy, meeting policy and the Listening setting are the user's alone to lift.
     public void Resume() { lock (sync) { settings.PausedUntilUtc = null; settings.PausedIndefinitely = false; Save(); } Reconcile(false); }
 
+    /// <summary>Applies and persists a settings change under the controller's lock, then re-evaluates state.</summary>
     public void Configure(Action<ListeningSettings> change) { lock (sync) { change(settings); Save(); } Reconcile(false); }
 
+    /// <summary>Records (once) that the user acknowledged the listening notice; listening cannot start before this.</summary>
     public void AcknowledgeConsent() { lock (sync) { settings.ConsentAcknowledgedUtc ??= DateTime.UtcNow; Save(); } Reconcile(false); }
 
+    /// <summary>Adds or removes a named system reason (such as a locked session) that forces private mode; when the last reason clears and resume-after-unlock is off, privacy stays on.</summary>
     public void SetSystemPrivate(string reason, bool on)
     {
         lock (sync)
@@ -253,6 +293,7 @@ internal sealed class ListeningController : IDisposable
         Reconcile(false);
     }
 
+    /// <summary>Deletes transcript logs: scope "all" removes every day plus kept debug audio; anything else removes today's log. Returns the count removed and the scope applied.</summary>
     public (int Removed, string Scope) Delete(string scope)
     {
         var today = DateOnly.FromDateTime(o.Now().LocalDateTime);
@@ -266,6 +307,7 @@ internal sealed class ListeningController : IDisposable
         return (one, "today");
     }
 
+    /// <summary>Reads decrypted log entries for a local day; see <see cref="ListeningLog.ReadDay"/>.</summary>
     public LogReadResult Read(DateOnly day, TimeOnly? start, TimeOnly? end, string? query) => log.ReadDay(day, start, end, query);
 
     private void Save() { try { settings.Save(o.SettingsPath); } catch (IOException) { } }
@@ -549,6 +591,7 @@ internal sealed class ListeningController : IDisposable
         catch (IOException) { }
     }
 
+    /// <summary>Strips annotations such as [..], (..), *..* and music notes, collapses whitespace, and returns "" for empty text or for known filler hallucinations ("you", "thank you", ...) in segments shorter than 2.5 s.</summary>
     internal static string Clean(string raw, TimeSpan duration)
     {
         var text = Regex.Replace(Annotations.Replace(raw ?? "", " "), @"\s+", " ").Trim();
@@ -664,6 +707,7 @@ internal sealed class ListeningController : IDisposable
         lastCpu = cpu; lastCpuAt = DateTimeOffset.UtcNow;
     }
 
+    /// <summary>One-line text summary of state, queue, latency, meeting and microphone statistics.</summary>
     public string StatusLine()
     {
         var signal = o.Meeting.Current;
@@ -677,6 +721,7 @@ internal sealed class ListeningController : IDisposable
         }
     }
 
+    /// <summary>Snapshot of state and counters, serialized to the local status file; includes the last wake request text.</summary>
     public object StatusObject()
     {
         var signal = o.Meeting.Current;
@@ -735,6 +780,7 @@ internal sealed class ListeningController : IDisposable
         catch (IOException) { }
     }
 
+    /// <summary>Stops the timer and worker, closes the microphone, clears the queue and deletes temporary audio. Safe to call more than once.</summary>
     public void Dispose()
     {
         Capture? toClose;

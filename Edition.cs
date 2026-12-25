@@ -1,3 +1,5 @@
+// Edition selection: names, wake words and single-instance identity for this process.
+
 using System.Text.Json;
 
 namespace MyDot;
@@ -6,25 +8,36 @@ namespace MyDot;
 // folder with its own data, so the edition decides names, wake words, single-instance identity and the startup registry value.
 // The values below are the legacy 0.15.7 literals; the default edition is exactly the 0.15.7 app and is used whenever nothing
 // else is selected. Selection order: --edition, MYDOT_EDITION, <root>\data\edition.txt, then "cortana".
+/// <summary>Identity and settings of one edition: assistant and spoken names, wake names, single-instance mutex and pipe prefix, startup and Start menu names, and worker limits.</summary>
+/// <param name="Connectors">False only when the edition file explicitly sets connectors to false.</param>
+/// <param name="MaxWorkers">Worker limit for the edition.</param>
+/// <param name="StartListeningPrivate">Whether listening starts in private mode.</param>
 internal sealed record EditionInfo(
     string Id, string Engine, string AssistantName, string SpokenName, string[] WakeNames, string VocabularyPrompt,
     string Mutex, string PipePrefix, string StartupRegistryValue, string StartMenuName, bool Connectors, int MaxWorkers,
     bool StartListeningPrivate)
 {
+    /// <summary>True for the default (Cortana) edition.</summary>
     public bool IsDefault => Id == Edition.DefaultId;
+    /// <summary>Display name of the engine ("Copilot", "Claude", or the raw engine id).</summary>
     public string EngineLabel => Engine switch { "copilot" => "Copilot", "claude" => "Claude", _ => Engine };
+    /// <summary>The default edition's built-in values, also used for any field an edition file omits.</summary>
     public static readonly EditionInfo Legacy = new(
         "cortana", "copilot", "Cortana", "Court Anna", ["Cortana", "Court Anna", "myDot"],
         "Court Anna, what time is it? Hey Cortana. myDot.", @"Local\myDot.Resident", "myDot.Show", "myDot", "myDot", true, 4, false);
 }
 
+/// <summary>Holds the process-wide <see cref="EditionInfo"/> and resolves which edition to use.</summary>
 internal static class Edition
 {
+    /// <summary>Id of the default edition.</summary>
     public const string DefaultId = "cortana";
     private static EditionInfo? current;
 
+    /// <summary>The selected edition; falls back to <see cref="EditionInfo.Legacy"/> until <see cref="Init"/> runs.</summary>
     public static EditionInfo Current => current ??= EditionInfo.Legacy;
 
+    /// <summary>Resolves the edition id from <c>--edition</c>, the MYDOT_EDITION variable, then data\edition.txt; an empty or invalid id gives the default.</summary>
     public static string SelectedId(string root, string[] args, Func<string, string?>? env = null)
     {
         env ??= Environment.GetEnvironmentVariable;
@@ -45,6 +58,7 @@ internal static class Edition
         return current;
     }
 
+    /// <summary>Reads the edition declared by an engine\...\edition.json under <paramref name="root"/>; the default id needs no file, any other unknown id throws.</summary>
     public static EditionInfo Load(string root, string id)
     {
         var folder = Path.Combine(root, "engine");

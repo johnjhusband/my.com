@@ -1,23 +1,33 @@
+// Encrypted per-day transcript log for always-on listening, stored locally and readable only by this Windows account.
+
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
 namespace MyDot;
 
+/// <summary>Result of reading a day's log: the formatted text, entry counts, and whether output was truncated.</summary>
+/// <param name="Entries">Readable entries seen for the day.</param>
+/// <param name="MatchedEntries">Entries that passed the time and query filters.</param>
+/// <param name="Corrupt">Records that could not be decrypted or parsed.</param>
 internal sealed record LogReadResult(string Text, int Entries, int MatchedEntries, bool Truncated, int Corrupt);
 
 // Daily encrypted transcript log. Each record is AES-256-GCM sealed (date as associated data) with a key that is
 // itself protected by DPAPI (CurrentUser), so the files are useless off this account. Records are
 // length(4, LE) | nonce(12) | tag(16) | ciphertext.
+/// <summary>Append-only encrypted daily log (one file per local day). Safe to use from multiple threads.</summary>
 internal sealed class ListeningLog
 {
     private const int NonceSize = 12, TagSize = 16, MaxRecord = 64 * 1024;
+    /// <summary>Approximate cap on characters returned by <see cref="ReadDay"/>; further matches are counted but not included.</summary>
     public const int MaxReadChars = 2_000_000;
     private readonly object gate = new();
     private readonly HashSet<string> repaired = new(StringComparer.OrdinalIgnoreCase);
     private byte[]? key;
 
+    /// <summary>Folder holding the daily log files and the protected key.</summary>
     public string Directory { get; }
+    /// <summary>Uses <paramref name="directory"/> for the logs, creating it if needed.</summary>
     public ListeningLog(string directory) { Directory = directory; System.IO.Directory.CreateDirectory(directory); }
 
     private string PathFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".log");
@@ -48,6 +58,7 @@ internal sealed class ListeningLog
         return builder.ToString().Trim();
     }
 
+    /// <summary>Appends and flushes one encrypted entry to the log for the local day of <paramref name="when"/>; tabs and control characters in the fields are replaced by spaces and oversized text is cut to fit one record.</summary>
     public void Append(DateTimeOffset when, string source, string context, string text)
     {
         var line = string.Join('\t', when.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture), Sanitize(source), Sanitize(context), Sanitize(text));
@@ -149,6 +160,7 @@ internal sealed class ListeningLog
         return new LogReadResult(text.ToString(), entries, matched, truncated, corrupt);
     }
 
+    /// <summary>Lists the local days that have a log file, oldest first.</summary>
     public IReadOnlyList<DateOnly> Days() =>
         System.IO.Directory.GetFiles(Directory, "????-??-??.log").Select(f => DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(f), "yyyy-MM-dd", out var d) ? d : (DateOnly?)null)
             .Where(d => d != null).Select(d => d!.Value).Order().ToList();
@@ -164,6 +176,7 @@ internal sealed class ListeningLog
         return removed;
     }
 
+    /// <summary>Deletes one day's log file; returns false if there was none.</summary>
     public bool DeleteDay(DateOnly day)
     {
         lock (gate)
@@ -176,6 +189,7 @@ internal sealed class ListeningLog
         }
     }
 
+    /// <summary>Deletes every daily log file (the key file is kept); returns the number removed.</summary>
     public int DeleteAll()
     {
         var removed = 0;

@@ -1,3 +1,5 @@
+// Always-on listening self-tests (wake, log, VAD, controller) using synthetic audio and fakes.
+
 using System.Diagnostics;
 using System.Text;
 using NAudio.Wave;
@@ -5,6 +7,7 @@ using NAudio.Wave;
 namespace MyDot;
 
 // Self-tests for always-on listening. Everything uses synthetic audio and fake endpoints: no device is opened and nothing is played.
+/// <summary>Self-tests for always-on listening: wake matching, encrypted log, VAD and controller behavior using fakes.</summary>
 internal static class ListeningSelfTests
 {
     public static void Run(string testRoot, List<string> tests)

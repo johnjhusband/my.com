@@ -1,9 +1,12 @@
+// Main built-in self-test suite (run via the app's self-test mode); uses fake devices, so no microphone is opened.
+
 using System.Text.Json;
 using System.Security.Cryptography;
 using NAudio.Wave;
 
 namespace MyDot;
 
+/// <summary>Main self-test suite: runs the checks with fake audio devices and writes a pass/fail result to data\self-test.json under the given root (exit code 0 on pass, 1 on failure).</summary>
 internal static class SelfTests
 {
     private static string RealRoot = "";

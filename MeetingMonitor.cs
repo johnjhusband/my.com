@@ -1,3 +1,5 @@
+// Meeting detection (Teams/Zoom/Webex) and the policy that decides whether listening continues during a meeting.
+
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -7,18 +9,24 @@ using NAudio.CoreAudioApi;
 
 namespace MyDot;
 
+/// <summary>Whether a meeting app's recording or transcription is known to be on.</summary>
 internal enum RecordingState { Unknown, On, NotObserved }
 
+/// <summary>A detected (or absent) meeting, the app name, its recording state and a human-readable evidence string.</summary>
 internal sealed record MeetingSignal(bool Detected, string App, RecordingState Recording, string Evidence)
 {
+    /// <summary>The "no meeting" signal.</summary>
     public static readonly MeetingSignal None = new(false, "", RecordingState.Unknown, "no meeting app has an active microphone session");
 }
 
+/// <summary>Whether to keep listening and why.</summary>
 internal sealed record MeetingDecision(bool Listen, string Reason);
 
 // What listening does while a meeting is detected. Pure and self-tested.
+/// <summary>Maps a meeting policy and signal to a listen/private decision.</summary>
 internal static class MeetingPolicy
 {
+    /// <summary>Listens when no meeting is detected; in Follow mode, listens only if the meeting's recording or transcription is known to be on.</summary>
     public static MeetingDecision Decide(MeetingPolicyMode mode, MeetingSignal signal)
     {
         if (!signal.Detected) return new(true, "no meeting detected");
@@ -34,10 +42,13 @@ internal static class MeetingPolicy
 }
 
 // Debounces the meeting decision: going private is immediate, going back to listening needs two consecutive allowed polls.
+/// <summary>Debounces meeting decisions: private takes effect at once, returning to listening needs two consecutive allowed polls. Not thread-safe.</summary>
 internal sealed class MeetingGate
 {
     private int allowedPolls;
+    /// <summary>True while listening is held private by the gate.</summary>
     public bool Private { get; private set; }
+    /// <summary>Feeds one poll result and returns the resulting <see cref="Private"/> state.</summary>
     public bool Update(bool allowed)
     {
         if (!allowed) { allowedPolls = 0; Private = true; }
@@ -48,8 +59,10 @@ internal sealed class MeetingGate
 
 // Detects a Teams/Zoom/Webex call from an ACTIVE capture audio session owned by the meeting app, and reads Teams'
 // own recording/transcription banners with read-only UI Automation limited to the Teams windows (no screenshots).
+/// <summary>Source of the latest meeting signal.</summary>
 internal interface IMeetingProbe { MeetingSignal Current { get; } }
 
+/// <summary>Polls every 5 seconds on a background thread and publishes the latest <see cref="MeetingSignal"/>; dispose to stop it.</summary>
 internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
 {
     private static readonly Dictionary<string, string> Apps = new(StringComparer.OrdinalIgnoreCase)
@@ -63,8 +76,10 @@ internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
     private readonly Thread thread;
     private volatile MeetingSignal current = MeetingSignal.None;
     private bool stickyOn;
+    /// <summary>The most recent probe result.</summary>
     public MeetingSignal Current => current;
 
+    /// <summary>Starts the polling thread.</summary>
     public MeetingMonitor()
     {
         thread = new Thread(Loop) { IsBackground = true, Name = "myDot meeting monitor", Priority = ThreadPriority.BelowNormal };
@@ -154,6 +169,7 @@ internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
         return NtQueryInformationProcess(process.Handle, 0, ref info, Marshal.SizeOf<BasicInformation>(), out _) == 0 ? (int)info.Parent : 0;
     }
 
+    /// <summary>Scans Teams windows with read-only UI Automation (bounded to about 4000 elements or 2.5 s) for recording/transcription banners; returns the number of elements examined.</summary>
     internal static int ScanTeamsWindows(List<string> hits, out bool stopped, out string note)
     {
         stopped = false; note = "no Teams window was readable";

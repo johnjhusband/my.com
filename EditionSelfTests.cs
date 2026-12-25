@@ -1,6 +1,9 @@
+// Self-tests for edition selection and wake matching.
+
 namespace MyDot;
 
 // Edition identity and wake matching. Uses a synthetic root; no audio, no microphone, no network.
+/// <summary>Self-tests for edition selection, edition files and edition wake matching.</summary>
 internal static class EditionSelfTests
 {
     public static void Run(string testRoot, List<string> tests)

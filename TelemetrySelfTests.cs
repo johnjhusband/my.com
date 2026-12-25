@@ -1,8 +1,11 @@
+// Self-tests for telemetry hang detection and Copilot login pinning.
+
 using System.Collections.Concurrent;
 
 namespace MyDot;
 
 // Synthetic hang and settings checks: no audio, no microphone, no real tokens.
+/// <summary>Self-tests for telemetry (synthetic UI hang detection, record retention) and Copilot login pinning, with synthetic data only.</summary>
 internal static class TelemetrySelfTests
 {
     public static void Run(string testRoot, List<string> tests)

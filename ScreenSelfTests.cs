@@ -1,3 +1,5 @@
+// Self-tests for screen redaction: patterns, blocklist, detectors, OCR fixture and a local test window.
+
 using System.Drawing;
 using System.Drawing.Text;
 using System.Windows.Forms;
@@ -5,6 +7,7 @@ using System.Windows.Forms;
 namespace MyDot;
 
 // Backlog B2 self-tests: pure logic, a GDI-rendered fixture image and one local test window. No model, no audio, no network.
+/// <summary>Self-tests for screen redaction: patterns, window blocklist, detectors, an OCR fixture image and a password-field test window.</summary>
 internal static class ScreenSelfTests
 {
     public static void Run(string testRoot, List<string> tests)

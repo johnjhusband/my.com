@@ -1,17 +1,25 @@
+// Energy-based voice-activity detection that cuts 16 kHz mono PCM into speech segments.
+
 namespace MyDot;
 
+/// <summary>A completed speech segment: 16 kHz mono samples and the number of 20 ms frames judged voiced.</summary>
 internal sealed record SpeechSegment(short[] Samples, int SpeechFrames)
 {
+    /// <summary>Length of the segment audio.</summary>
     public TimeSpan Duration => TimeSpan.FromSeconds(Samples.Length / (double)EnergyVad.SampleRate);
 }
 
 // Energy voice-activity detector with an adaptive noise floor, onset confirmation and hangover.
 // Keyboard clicks are short bursts: they cannot satisfy the onset rule (8 of the last 12 frames loud) and
 // do not extend the hangover (only runs of 4+ loud frames do). Pure and self-tested on synthetic audio.
+/// <summary>Streaming voice-activity detector: feed PCM in, get completed <see cref="SpeechSegment"/>s out. Not thread-safe.</summary>
 internal sealed class EnergyVad
 {
+    /// <summary>Expected input sample rate in Hz.</summary>
     public const int SampleRate = 16000;
+    /// <summary>Samples per analysis frame (20 ms).</summary>
     public const int FrameSamples = 320; // 20 ms
+    /// <summary>Trailing silence that ends a segment.</summary>
     public static readonly TimeSpan Hangover = TimeSpan.FromMilliseconds(600); // silence that ends a segment
     private const int OnsetWindow = 12, OnsetNeeded = 8, PreRollFrames = 16, SustainRun = 4;
     private const int HangoverFrames = 30, KeepTailFrames = 10, MaxFrames = 750, MinSpeechFrames = 20;
@@ -27,16 +35,21 @@ internal sealed class EnergyVad
     private const double RelativeDb = 20, PeakDecayDb = 0.02; // decay is per 20 ms frame (1 dB/s)
     private double floorDb = -65;
 
+    /// <summary>True while a segment is open.</summary>
     public bool InSpeech => frames != null;
+    /// <summary>Current adaptive noise-floor estimate in dB (relative to full scale).</summary>
     public double NoiseFloorDb => floorDb;
+    /// <summary>Level in dB a frame must exceed to count as loud: the noise floor plus a margin, never below a fixed minimum.</summary>
     public double ThresholdDb => Math.Max(MinThresholdDb, floorDb + MarginDb);
 
+    /// <summary>Discards buffered audio and any open segment; the learned noise floor is kept.</summary>
     public void Reset()
     {
         partialBytes = 0; preRoll.Clear(); recent.Clear(); frames = null; speechFrames = silence = run = 0;
     }
 
     // Feeds little-endian 16-bit mono PCM and returns any segments that completed.
+    /// <summary>Consumes little-endian 16-bit mono PCM (any chunk size; partial frames are carried over) and returns segments that completed during this call.</summary>
     public List<SpeechSegment> Feed(ReadOnlySpan<byte> pcm)
     {
         var done = new List<SpeechSegment>();

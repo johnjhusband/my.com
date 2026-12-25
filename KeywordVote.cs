@@ -1,11 +1,16 @@
+// Optional wake-word "vote" using a local keyword spotter and voice-activity gate; both run on-device.
+
 namespace MyDot;
 
+/// <summary>Detects the wake keyword in 16 kHz mono float samples.</summary>
 internal interface IKeywordDetector : IDisposable { bool Detect(float[] samples); }
+/// <summary>Decides whether 16 kHz mono float samples contain speech.</summary>
 internal interface ISpeechGate : IDisposable { bool HasSpeech(float[] samples); }
 
 // Wake-word phase 2. A sherpa-onnx keyword spotter and a Silero VAD must BOTH agree that a live segment contains the wake keyword.
 // The vote never creates a request by itself: it only arms the existing WakeTracker so the NEXT live segment (within its
 // window) is treated as the request, which rescues wake names the text matcher missed. Off by default.
+/// <summary>Combines a keyword detector and a speech gate; a segment gets a positive vote only when both agree.</summary>
 internal sealed class WakeVoter : IDisposable
 {
     private readonly IKeywordDetector keyword;
@@ -13,6 +18,7 @@ internal sealed class WakeVoter : IDisposable
 
     public WakeVoter(IKeywordDetector keyword, ISpeechGate gate) { this.keyword = keyword; this.gate = gate; }
 
+    /// <summary>Returns true when the 16-bit PCM segment has speech and contains the keyword; any detector error counts as false.</summary>
     public bool Vote(short[] samples)
     {
         if (samples.Length == 0) return false;
@@ -25,12 +31,14 @@ internal sealed class WakeVoter : IDisposable
     public void Dispose() { keyword.Dispose(); gate.Dispose(); }
 }
 
+/// <summary>Locates the keyword-spotter and VAD model files and creates a <see cref="WakeVoter"/> when they are available.</summary>
 internal static class WakeVoterFactory
 {
     // Default locations under the app data folder; both can be overridden in Listening settings.
     public static string DefaultKeywordFolder(string root) => Path.Combine(root, "data", "speech", "kws");
     public static string DefaultVadPath(string root) => Path.Combine(root, "data", "speech", "kws", "silero_vad.onnx");
 
+    /// <summary>Returns a short reason when the required model files are missing, or null when all are present.</summary>
     public static string? Missing(string root, ListeningSettings settings)
     {
         var folder = string.IsNullOrWhiteSpace(settings.KeywordModelFolder) ? DefaultKeywordFolder(root) : settings.KeywordModelFolder;
@@ -45,6 +53,7 @@ internal static class WakeVoterFactory
     }
 
     // Null when disabled or when the models are not present; failure never affects listening.
+    /// <param name="status">"off", "on", or "unavailable: reason".</param>
     public static WakeVoter? TryCreate(string root, ListeningSettings settings, out string status)
     {
         status = "off";
@@ -63,6 +72,7 @@ internal static class WakeVoterFactory
     }
 }
 
+/// <summary>sherpa-onnx keyword spotter (CPU, one thread) configured from a model folder; calls are serialized by a lock.</summary>
 internal sealed class SherpaKeywordDetector : IKeywordDetector
 {
     // Decodes a wav file to float samples (used by the real-model smoke test).
@@ -125,6 +135,7 @@ internal sealed class SherpaKeywordDetector : IKeywordDetector
     public void Dispose() { lock (sync) spotter.Dispose(); }
 }
 
+/// <summary>Silero voice-activity gate (CPU, one thread) run through sherpa-onnx; calls are serialized by a lock.</summary>
 internal sealed class SileroSpeechGate : ISpeechGate
 {
     private readonly object sync = new();
