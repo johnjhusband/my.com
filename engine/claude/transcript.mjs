@@ -1,3 +1,4 @@
+// Per-session normalized transcript store for the Claude engine (JSONL files under <data>\claude\sessions).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -7,12 +8,24 @@ const SAFE_ID = /^[a-zA-Z0-9-]+$/;
 const directory = data => join(data, "claude", "sessions");
 const file = (data, id) => join(directory(data), `${id}.jsonl`);
 
+/**
+ * Appends one timestamped event to a session's transcript, creating the folder as needed. Ignored for an unsafe id.
+ * @param {string} data Data directory.
+ * @param {string} id Session id.
+ * @param {object} event Normalized event.
+ * @returns {void}
+ */
 export function appendEvent(data, id, event) {
   if (!SAFE_ID.test(id ?? "")) return;
   mkdirSync(directory(data), { recursive: true });
   appendFileSync(file(data, id), JSON.stringify({ timestamp: new Date().toISOString(), ...event }) + "\n");
 }
 
+/**
+ * @param {string} data Data directory.
+ * @param {string} id Session id.
+ * @returns {object[]} Recorded events (empty for an unsafe id or missing file; corrupt lines are skipped).
+ */
 export function sessionEvents(data, id) {
   if (!SAFE_ID.test(id ?? "") || !existsSync(file(data, id))) return [];
   return readFileSync(file(data, id), "utf8").split(/\r?\n/).flatMap(line => {
@@ -21,8 +34,15 @@ export function sessionEvents(data, id) {
   });
 }
 
+/** @param {string} data Data directory. @param {string} id Session id. @returns {boolean} True when the session has recorded events. */
 export const hasSession = (data, id) => sessionEvents(data, id).length > 0;
 
+/**
+ * Lists saved sessions whose start working directory is the given root.
+ * @param {string} data Data directory.
+ * @param {string} root Application root to match (case-insensitive).
+ * @returns {{id:string,events:object[]}[]} Sessions sorted oldest to newest by last event timestamp.
+ */
 export function conversations(data, root) {
   if (!existsSync(directory(data))) return [];
   return readdirSync(directory(data))

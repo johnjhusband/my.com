@@ -1,3 +1,4 @@
+// Tests the engine contract, editions, prompt stability, the fake and Copilot engines, and the shared host running on the fake engine.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

@@ -1,3 +1,4 @@
+// Tests Copilot pinned-account auth: default and configured login, token resolution through gh, error messages, environment stripping and no token on disk.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";

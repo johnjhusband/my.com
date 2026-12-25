@@ -1,3 +1,4 @@
+// Tests the listening tools: text chunking, untrusted-data wrapping, argument validation and coordinator/prompt wiring.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chunkText, wrapUntrusted, listeningReadResult, normalizeReadArguments, LISTEN_CHUNK } from "../runtime/listening.mjs";

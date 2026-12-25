@@ -1,3 +1,4 @@
+// Runs the PowerShell rollback self-test covering the update watchdog and rollback script against synthetic failures.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

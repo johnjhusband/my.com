@@ -8,6 +8,7 @@
 import { spawnSync } from "node:child_process";
 
 const KEYS = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY))$/i;
+// Truncates to 400 characters and masks token-like strings so nothing credential-shaped is printed.
 const redact = text => String(text).replace(/(sk-[A-Za-z0-9_-]{6,}|eyJ[A-Za-z0-9._-]{10,}|[A-Za-z0-9_-]{32,})/g, "[redacted]").slice(0, 400);
 
 const present = Object.keys(process.env).filter(n => KEYS.test(n) && process.env[n]);

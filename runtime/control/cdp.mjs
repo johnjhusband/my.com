@@ -10,14 +10,17 @@ import { randomBytes } from "node:crypto";
 //  - a fixed method allow-list, so screenshots, screencasts, cookie or storage reads, input injection and file access are
 //    unreachable (not merely discouraged),
 //  - page scripts are fixed templates; the model supplies only data (a selector or text) that is JSON-encoded into them.
+/** The only CDP methods the browser wrapper will send; anything else is rejected. @type {Set<string>} */
 export const ALLOWED_METHODS = new Set(["Page.enable", "Page.navigate", "Page.bringToFront", "Runtime.evaluate"]);
 
 const EDGE_PATHS = [
   join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Microsoft", "Edge", "Application", "msedge.exe"),
   join(process.env.ProgramFiles ?? "C:\\Program Files", "Microsoft", "Edge", "Application", "msedge.exe")
 ];
+/** @returns {string|null} Path of the installed Microsoft Edge executable, or null when none is found. */
 export const findEdge = () => EDGE_PATHS.find(existsSync) ?? null;
 
+// Fixed page-side function templates evaluated by EdgeBrowser; callers pass only JSON-encoded data as the argument.
 const SCRIPTS = {
   location: `() => ({ href: location.href, title: document.title, ready: document.readyState })`,
   describe: `(sel) => {
@@ -65,6 +68,7 @@ const SCRIPTS = {
 
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
+/** A dedicated, throw-away Edge instance controlled over a restricted CDP connection; the profile folder is deleted on close(). */
 export class EdgeBrowser {
   #child = null;
   #socket = null;
@@ -72,12 +76,22 @@ export class EdgeBrowser {
   #next = 1;
   #profile = null;
 
+  /**
+   * @param {{edgePath?:string|null, dataDir:string, headless?:boolean, spawnFn?:Function, WebSocketImpl?:Function, fetchFn?:Function, extraArgs?:string[]}} options
+   *   dataDir holds the temporary profile; the other overrides are injectable for tests.
+   */
   constructor({ edgePath = findEdge(), dataDir, headless = false, spawnFn = spawn, WebSocketImpl = globalThis.WebSocket, fetchFn = globalThis.fetch, extraArgs = [] } = {}) {
     Object.assign(this, { edgePath, dataDir, headless, spawnFn, WebSocketImpl, fetchFn, extraArgs });
   }
 
+  /** @returns {boolean} True while Edge is started and the page socket is connected. */
   get running() { return this.#child != null && this.#socket != null; }
 
+  /**
+   * Starts Edge with a fresh profile and loopback debugging, then connects to its page. No-op when already running.
+   * @returns {Promise<void>}
+   * @throws {Error} When Edge is missing, does not open its port or a page, or reports a non-loopback address (Edge is closed first).
+   */
   async open() {
     if (this.running) return;
     if (!this.edgePath) throw new Error("Microsoft Edge was not found on this computer.");
@@ -118,6 +132,12 @@ export class EdgeBrowser {
     await this.send("Page.enable");
   }
 
+  /**
+   * Sends one CDP command (20 s timeout).
+   * @param {string} method Must be in ALLOWED_METHODS.
+   * @param {object} [params] Method parameters.
+   * @returns {Promise<object>} The CDP result; rejects for a disallowed method, a closed browser, a CDP error or a timeout.
+   */
   send(method, params = {}) {
     if (!ALLOWED_METHODS.has(method)) return Promise.reject(new Error(`Browser method ${method} is not permitted.`));
     if (!this.#socket) return Promise.reject(new Error("The browser is not open."));
@@ -129,6 +149,7 @@ export class EdgeBrowser {
     });
   }
 
+  // Evaluates a fixed SCRIPTS template in the page with the JSON-encoded argument and returns its value.
   async #run(script, arg) {
     const expression = `(${SCRIPTS[script]})(${arg === undefined ? "" : JSON.stringify(arg)})`;
     const result = await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: false });
@@ -136,12 +157,18 @@ export class EdgeBrowser {
     return result.result?.value;
   }
 
+  /** @returns {Promise<{href:string,title:string,ready:string}>} Current page address, title and readyState. */
   location() { return this.#run("location"); }
+  /** Finds an element and remembers it as the target for click()/type(). @param {string} selector CSS selector. @returns {Promise<object>} {found, tag, type, name, id, label, signIn, disabled, editable, ...}. */
   describe(selector) { return this.#run("describe", String(selector)); }
+  /** Clicks the element last returned by describe() (one use). @returns {Promise<{ok:boolean}>} */
   click() { return this.#run("click"); }
+  /** Sets the value of the element last returned by describe() and fires input/change events (one use). @param {string} text @returns {Promise<{ok:boolean}>} */
   type(text) { return this.#run("type", String(text)); }
+  /** @param {string} [selector] Optional CSS root. @param {number} [max] Text limit, clamped to 100..20000. @returns {Promise<object>} {found, href, title, text, truncated, controls[]} with up to 60 controls tagged by data-mydot-ref. */
   read(selector, max = 16000) { return this.#run("read", { selector: selector || null, max: Math.min(20000, Math.max(100, max)) }); }
 
+  /** Opens the browser if needed, loads a URL and waits (up to about 10 s) for it to finish loading. @param {string} url @returns {Promise<{href:string,title:string,ready:string}>} @throws {Error} When the page cannot be loaded. */
   async navigate(url) {
     await this.open();
     const result = await this.send("Page.navigate", { url });
@@ -153,8 +180,10 @@ export class EdgeBrowser {
     return this.location();
   }
 
+  /** Resets the page to about:blank; errors are ignored. @returns {Promise<void>} */
   async blank() { try { await this.send("Page.navigate", { url: "about:blank" }); } catch { /* closing */ } }
 
+  /** Closes the socket, kills the Edge process tree, rejects pending commands and deletes the temporary profile. @returns {Promise<void>} */
   async close() {
     const child = this.#child;
     this.#child = null;

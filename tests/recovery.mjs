@@ -1,3 +1,4 @@
+// Live recovery check: runs the real host over three launches to verify supervisor context, visible history and automatic worker recovery.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";

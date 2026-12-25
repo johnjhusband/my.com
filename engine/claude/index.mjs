@@ -1,3 +1,5 @@
+// Claude engine adapter: runs supervisor and worker sessions on the Claude Agent SDK behind the engine contract,
+// using only the user's Claude Code sign-in and routing every tool decision through the host's approval callback.
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { CLAUDE_PROMPT_PARTS, contractPath } from "./prompts.mjs";
@@ -7,6 +9,7 @@ import { jsonSchemaToZod } from "./schema.mjs";
 // The Claude edition's engine, on the TypeScript Claude Agent SDK. Sign-in is the user's own Claude Code login: this
 // module never reads, copies or logs a token, refuses to run with an API key in the environment, and never selects the
 // SDK's bypass permission mode. Every tool decision goes through the host's onPermission callback (canUseTool).
+/** Engine manifest for the contract (Claude Code harness, no connectors, images and paths as attachments). */
 export const manifest = {
   id: "claude",
   displayName: "Claude",
@@ -16,6 +19,7 @@ export const manifest = {
   capabilities: { attachments: "images-and-paths", resumeById: true }
 };
 
+/** Name of the in-process MCP server that exposes the host's own tools to Claude (tool names appear as mcp__mydot__<name>). */
 export const MCP_SERVER = "mydot";
 const KEY_VARIABLES = /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)|ANTHROPIC_(BEDROCK|VERTEX|FOUNDRY)_.*)$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -25,6 +29,10 @@ const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "BashOutput", "KillShell"]);
 const URL_TOOLS = new Set(["WebFetch", "WebSearch"]);
 
+/**
+ * @param {string} toolName Claude tool name.
+ * @returns {"read"|"write"|"shell"|"mcp"|"url"|"other"} The contract permission kind.
+ */
 export function permissionKind(toolName) {
   if (toolName.startsWith(`mcp__`)) return "mcp";
   if (READ_TOOLS.has(toolName)) return "read";
@@ -34,6 +42,13 @@ export function permissionKind(toolName) {
   return "other";
 }
 
+/**
+ * Builds a contract permission request from a Claude tool call.
+ * @param {string} toolName Claude tool name.
+ * @param {object} [input] Tool input (file path, command and url fields are surfaced).
+ * @param {{toolUseID?:string,title?:string}} [options] SDK callback options.
+ * @returns {object} Request with kind, toolName, callId, managed:false, input and, when present, path/resolvedPath/fullCommandText/url/intention.
+ */
 export function normalizeRequest(toolName, input = {}, options = {}) {
   const kind = permissionKind(toolName);
   const path = input.file_path ?? input.path ?? input.notebook_path;
@@ -45,6 +60,11 @@ export function normalizeRequest(toolName, input = {}, options = {}) {
   return request;
 }
 
+/**
+ * @param {string} toolName Tool name.
+ * @param {{mcpServer?:{source?:string,name?:string}}} [options] SDK callback options.
+ * @returns {boolean} True when the tool is one of the host's own tools on the in-process SDK server.
+ */
 export function isHostTool(toolName, options = {}) {
   if (!toolName.startsWith(`mcp__${MCP_SERVER}__`)) return false;
   return !options.mcpServer || (options.mcpServer.source === "sdk" && options.mcpServer.name === MCP_SERVER);
@@ -52,6 +72,10 @@ export function isHostTool(toolName, options = {}) {
 
 // Builds the canUseTool callback. The supervisor (no built-ins) can only ever call the host's own tools, whatever
 // onPermission would say; a worker's other tools are decided by onPermission (the app's approval UI / allow-all).
+/**
+ * @param {{builtins:string, onPermission:Function}} spec Session spec.
+ * @returns {(toolName:string, input:object, options?:object)=>Promise<{behavior:"allow",updatedInput:object}|{behavior:"deny",message:string}>} The SDK canUseTool callback.
+ */
 export function makeCanUseTool(spec) {
   return async (toolName, input, options = {}) => {
     if (isHostTool(toolName, options)) return { behavior: "allow", updatedInput: input };
@@ -64,12 +88,17 @@ export function makeCanUseTool(spec) {
   };
 }
 
+// Copies the environment without API-key, auth-token or cloud-provider variables so only the Claude Code sign-in is used.
 function sanitizedEnvironment(env) {
   const clean = {};
   for (const [name, value] of Object.entries(env)) if (!KEY_VARIABLES.test(name) && value !== undefined) clean[name] = value;
   return clean;
 }
 
+/**
+ * @param {object} env Environment variables.
+ * @returns {string[]} Names of set API-key/provider variables that this edition refuses to run with (names only, never values).
+ */
 export function keyVariablesPresent(env) {
   return Object.keys(env).filter(n => KEY_VARIABLES.test(n) && env[n]);
 }
@@ -77,6 +106,11 @@ export function keyVariablesPresent(env) {
 const textOf = content => typeof content === "string" ? content
   : (content ?? []).filter(b => b?.type === "text").map(b => b.text).join("");
 
+/**
+ * Converts one SDK message to normalized events: assistant text, tool-start for tool_use blocks, tool-end for tool_result blocks.
+ * @param {object} message SDK stream message.
+ * @returns {object[]} Zero or more normalized events (sub-agent output carries agentId).
+ */
 export function normalizeMessage(message) {
   const events = [];
   const agentId = message.parent_tool_use_id ?? undefined;
@@ -94,6 +128,10 @@ export function normalizeMessage(message) {
 }
 
 // Claude can report failure inside a result whose subtype still says "success"; is_error is the truth.
+/**
+ * @param {object} message SDK stream message.
+ * @returns {string|null} An error description when the message is a failed result; null otherwise.
+ */
 export function resultError(message) {
   if (message.type !== "result") return null;
   if (message.is_error || message.subtype !== "success") {
@@ -103,6 +141,7 @@ export function resultError(message) {
   return null;
 }
 
+// Builds SDK user-message content: base64 image blobs become image blocks, file attachments are appended to the text as paths.
 function toContent(text, attachments = []) {
   const blocks = [];
   for (const a of attachments) {
@@ -112,6 +151,7 @@ function toContent(text, attachments = []) {
   return blocks.length ? [...blocks, { type: "text", text }] : text;
 }
 
+// Minimal async-iterable queue used to stream user messages into a long-lived SDK query.
 class Queue {
   constructor() { this.items = []; this.waiting = null; this.closed = false; }
   push(item) { if (this.waiting) { const w = this.waiting; this.waiting = null; w({ value: item, done: false }); } else this.items.push(item); }
@@ -123,6 +163,13 @@ class Queue {
   }
 }
 
+/**
+ * Creates the Claude engine. The SDK is imported lazily; start() refuses (ok:false, code "api-key-set") when API-key
+ * variables are present and reports "sdk-missing" when the SDK cannot be loaded.
+ * @param {{root:string, data:string, home?:string, env?:object, sdk?:object, z?:object}} context sdk and z are injectable for tests.
+ * @returns {object} An engine satisfying engine\contract.mjs. Sessions run with permissionMode "default" (never bypass),
+ *   settings sources off, strict MCP config and AskUserQuestion disallowed; transcripts are saved under data.
+ */
 export function createEngine({ root, data, home, env = process.env, sdk, z: zodInjected }) {
   let loaded = sdk;
   let zod = zodInjected;
@@ -135,6 +182,7 @@ export function createEngine({ root, data, home, env = process.env, sdk, z: zodI
   async function zodLib() { return zod ??= (await import("zod")).z; }
   const live = new Set();
 
+  // Wraps the spec's tools as an in-process SDK MCP server (arguments validated by a zod schema derived from each tool's JSON schema); handler errors are returned as isError results. Null when there are no tools.
   async function hostServer(spec, sdkModule) {
     if (!spec.tools?.length) return null;
     const z = await zodLib();
@@ -149,6 +197,7 @@ export function createEngine({ root, data, home, env = process.env, sdk, z: zodI
     return sdkModule.createSdkMcpServer({ name: MCP_SERVER, version: "1.0.0", tools });
   }
 
+  // One Claude conversation: a streaming SDK query fed by a queue; turns resolve when the SDK emits a result.
   class ClaudeSession {
     constructor(id, spec, resuming) {
       this.id = id; this.spec = spec; this.resuming = resuming;
@@ -157,6 +206,7 @@ export function createEngine({ root, data, home, env = process.env, sdk, z: zodI
     record(event) { if (["user", "assistant", "idle"].includes(event.type)) appendEvent(data, this.id, event); }
     emit(event) { this.record(event); this.spec.onEvent(event); }
 
+    // Lazily starts the SDK query with locked-down options (no bypass mode, supervisors get no built-in tools).
     async ensure() {
       if (this.query) return;
       const sdkModule = await load();
@@ -189,6 +239,7 @@ export function createEngine({ root, data, home, env = process.env, sdk, z: zodI
       this.pump(this.query);
     }
 
+    // Consumes the query's messages until it ends; a non-abort failure emits error+idle and rejects the pending turn.
     async pump(query) {
       let failure = null;
       try {
@@ -204,6 +255,7 @@ export function createEngine({ root, data, home, env = process.env, sdk, z: zodI
       } else if (this.turn) this.settle(null, "Claude stopped before finishing the turn.");
     }
 
+    // Emits normalized events for one SDK message and settles the pending turn on a result message.
     handle(message) {
       if (message.type === "system" && message.subtype === "init") {
         if (message.apiKeySource === "ANTHROPIC_API_KEY") {
@@ -265,6 +317,7 @@ export function createEngine({ root, data, home, env = process.env, sdk, z: zodI
     }
   }
 
+  // Registers a session; a new one writes the transcript's start event.
   function open(id, spec, resuming) {
     const session = new ClaudeSession(id, spec, resuming);
     if (!resuming) appendEvent(data, id, { type: "start", cwd: spec.cwd });

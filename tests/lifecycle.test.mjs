@@ -1,3 +1,4 @@
+// Tests worker lifecycle: settings, warm/live caps, idle expiry, turn tracking, lifecycle tools, and park/resume/restart behavior on the fake engine.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";

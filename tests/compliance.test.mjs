@@ -1,3 +1,4 @@
+// Tests the reply compliance checker (flagged phrasing) and that its log stores ids only.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";

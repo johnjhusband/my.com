@@ -1,3 +1,4 @@
+// Source check that typing in the MainForm message box never stops speech.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

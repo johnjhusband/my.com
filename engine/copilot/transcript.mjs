@@ -1,3 +1,4 @@
+// Normalizes the Copilot CLI's on-disk session transcripts for the shared runtime.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -15,6 +16,11 @@ function rawEvents(data, id) {
   });
 }
 
+/**
+ * Maps one raw Copilot CLI event to a normalized event.
+ * @param {{type?:string,id?:string,timestamp?:string,data?:object}} event Raw events.jsonl entry.
+ * @returns {object|null} Normalized start/user/assistant/idle event, or null for unhandled types.
+ */
 export function normalizeTranscriptEvent(event) {
   switch (event?.type) {
     case "session.start": return { type: "start", cwd: event.data?.context?.cwd, timestamp: event.timestamp };
@@ -25,14 +31,30 @@ export function normalizeTranscriptEvent(event) {
   }
 }
 
+/**
+ * @param {string} data Data directory.
+ * @param {string} id Session id.
+ * @returns {object[]} Normalized events for the session (empty for an unsafe id or missing file).
+ */
 export function sessionEvents(data, id) {
   return rawEvents(data, id).flatMap(event => normalizeTranscriptEvent(event) ?? []);
 }
 
+/**
+ * @param {string} data Data directory.
+ * @param {string} id Session id.
+ * @returns {boolean} True when the session has at least one parseable raw event on disk.
+ */
 export function hasSession(data, id) {
   return rawEvents(data, id).length > 0;
 }
 
+/**
+ * Lists saved sessions whose start working directory is the given root.
+ * @param {string} data Data directory.
+ * @param {string} root Application root to match (case-insensitive).
+ * @returns {{id:string,events:object[]}[]} Sessions sorted oldest to newest by last event timestamp.
+ */
 export function conversations(data, root) {
   const directory = join(data, "copilot", "session-state");
   if (!existsSync(directory)) return [];

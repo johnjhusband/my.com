@@ -1,3 +1,5 @@
+// GitHub Copilot engine adapter: wraps @github/copilot-sdk behind the engine contract (pinned-account auth,
+// session configuration, permission and event normalization).
 import { CopilotClient, createAttributedResult } from "@github/copilot-sdk";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -8,6 +10,7 @@ import { sessionEvents, hasSession, conversations } from "./transcript.mjs";
 
 // The GitHub Copilot engine: the only module (with its sibling files) that imports @github/copilot-sdk. Everything the
 // 0.15.7 host did directly with the SDK lives here; the shared runtime sees only the contract in engine\contract.mjs.
+/** Engine manifest for the contract (id, display names, capabilities; connectors are supported). */
 export const manifest = {
   id: "copilot",
   displayName: "GitHub Copilot",
@@ -19,10 +22,20 @@ export const manifest = {
 
 const human = { source: "human_response", responseCapability: "interactive", surface: "sdk", outcome: "prompted_user" };
 
+/**
+ * Converts an SDK permission request to the contract's shape.
+ * @param {object} raw Vendor permission request.
+ * @returns {object} The request plus `callId` (from toolCallId) and `managed` (true when managed approval or sandbox bypass is required).
+ */
 export function normalizeRequest(raw) {
   return { ...raw, callId: raw.toolCallId, managed: Boolean(raw.managedApprovalRequired || raw.requestSandboxBypass) };
 }
 
+/**
+ * Converts an SDK session event to a normalized engine event.
+ * @param {{type:string,id?:string,timestamp?:string,agentId?:string,data?:object}} event Vendor event.
+ * @returns {object|null} Normalized user/assistant/tool-start/tool-end/idle/error event, or null when the type is not handled.
+ */
 export function normalizeEvent(event) {
   const data = event.data ?? {};
   switch (event.type) {
@@ -37,6 +50,7 @@ export function normalizeEvent(event) {
   }
 }
 
+// Adapts an SDK session to the contract's Session interface.
 class CopilotSession {
   constructor(raw) { this.raw = raw; }
   get id() { return this.raw.sessionId; }
@@ -61,6 +75,14 @@ class CopilotSession {
   }
 }
 
+/**
+ * Creates the Copilot engine. Ambient GitHub tokens and OpenAI/Anthropic/provider variables are removed from the
+ * child environment; sign-in is pinned to one account whose token is kept in memory only.
+ * @param {{root:string, data:string, home?:string, env?:object, ClientClass?:Function}} context ClientClass is injectable for tests.
+ * @returns {object} An engine satisfying engine\contract.mjs. start() returns an auth status (never a secret);
+ *   sessions use a locked-down config for builtins "none" and a worker config (connectors, extra directories) otherwise;
+ *   permission decisions map allow:true to approve-once and anything else to reject.
+ */
 export function createEngine({ root, data, home = homedir(), env = process.env, ClientClass = CopilotClient }) {
   const environment = sanitizedEnvironment(env);
   for (const name of Object.keys(environment))
@@ -77,6 +99,7 @@ export function createEngine({ root, data, home = homedir(), env = process.env, 
     logLevel: "error", env: environment
   });
 
+  // Builds the SDK session configuration from a contract SessionSpec.
   function config(spec) {
     const lockdown = spec.builtins === "none";
     const tools = spec.tools.map(t => ({ ...t, skipPermission: true, ...(lockdown ? { defer: "never" } : {}) }));

@@ -4,6 +4,10 @@ const CREDENTIAL_WORDS = /pass(word|code|phrase)?\b|passwd|\botp\b|one[- ]?time|
 const CREDENTIAL_AUTOCOMPLETE = /current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp/i;
 
 // A field description from the page or the accessibility tree: { type, name, id, label, autocomplete, isPassword, role }.
+/**
+ * @param {{type?:string,name?:string,id?:string,label?:string,placeholder?:string,autocomplete?:string,isPassword?:boolean,role?:string}} [field] Field description.
+ * @returns {boolean} True when the field looks like a credential, card or one-time-code input (the user must type those).
+ */
 export function isCredentialField(field = {}) {
   if (field.isPassword === true) return true;
   if (String(field.type ?? "").toLowerCase() === "password") return true;
@@ -13,16 +17,22 @@ export function isCredentialField(field = {}) {
 
 const IRREVERSIBLE = /\b(send|submit|delete|remove|erase|discard|purchase|buy|pay|order|checkout|place order|confirm|install|uninstall|transfer|publish|post|reply|forward|sign out|log out|unsubscribe|empty|format|reset|overwrite|save and send|share|grant|allow)\b/i;
 
+/** @param {string} label Control label. @returns {boolean} True when the label names an action that is hard to undo (send, delete, pay, ...). */
 export function isIrreversibleLabel(label) {
   return IRREVERSIBLE.test(String(label ?? ""));
 }
 
 const SENSITIVE_APPS = /^(keepass.*|1password|bitwarden|lastpass|dashlane|credential manager|regedit|cmd|powershell|pwsh|windowsterminal|wt|mmc|taskmgr)$/;
+/** @param {string} name Program name. @returns {boolean} True for password managers, shells, registry editor and similar apps that must not be controlled. */
 export function isSensitiveApp(name) {
   return SENSITIVE_APPS.test(String(name ?? "").toLowerCase());
 }
 
 // Only http(s) pages; plain http only for loopback. Everything else (file:, javascript:, data:, chrome:, edge:) is refused.
+/**
+ * @param {string} value Candidate URL.
+ * @returns {{ok:true,url:URL,host:string}|{ok:false,message:string}} ok only for https, or http on loopback.
+ */
 export function parseWebUrl(value) {
   let url;
   try { url = new URL(String(value)); } catch { return { ok: false, message: "Not a valid URL." }; }

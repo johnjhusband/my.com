@@ -1,3 +1,4 @@
+// Source checks that apply-update.ps1 and the rollback self-test keep the working-directory safeguards.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

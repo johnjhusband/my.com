@@ -1,3 +1,4 @@
+// Tests the screen_look and screen_windows tools: redacted image delivery, worker targeting and failure handling.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";

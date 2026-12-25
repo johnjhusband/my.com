@@ -1,3 +1,4 @@
+// Deterministic scripted engine for tests: no network, SDK or account (see the script format below).
 import { existsSync, mkdirSync, readFileSync, readdirSync, appendFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -10,6 +11,7 @@ import { COPILOT_PROMPT_PARTS } from "../copilot/prompts.mjs";
 //   rules?:[{ match:"regex on the sent text", reply?:string, tools?:[{name,args,call?:{input}}],
 //            permission?:{kind,path?,toolName?,managed?}, error?:string, abort?:true, delayMs?:number }] }
 // With no matching rule a session replies "echo: <text>".
+/** Manifest of the fake test engine (reuses the copilot-cli harness id). */
 export const manifest = {
   id: "fake",
   displayName: "Fake engine (tests)",
@@ -21,11 +23,17 @@ export const manifest = {
 
 const SAFE_ID = /^[a-zA-Z0-9-]+$/;
 
+// Reads the JSON script named by MYDOT_FAKE_SCRIPT; returns {} when unset or unreadable.
 function loadScript(env) {
   if (!env.MYDOT_FAKE_SCRIPT) return {};
   try { return JSON.parse(readFileSync(env.MYDOT_FAKE_SCRIPT, "utf8")); } catch { return {}; }
 }
 
+/**
+ * Creates the scripted fake engine. Sessions persist user/assistant/idle events to <data>\fake\<id>.jsonl.
+ * @param {{root:string, data:string, env?:object, script?:object}} context script defaults to the JSON at MYDOT_FAKE_SCRIPT.
+ * @returns {object} An engine satisfying the contract plus `log` ({starts, specs, sent, aborted, closed, permissions}) for assertions.
+ */
 export function createEngine({ root, data, env = process.env, script = loadScript(env) }) {
   const directory = join(data, "fake");
   const log = { starts: 0, specs: [], sent: [], aborted: 0, closed: 0, permissions: [] };
@@ -35,6 +43,7 @@ export function createEngine({ root, data, env = process.env, script = loadScrip
     : [];
   const write = (id, event) => { mkdirSync(directory, { recursive: true }); appendFileSync(path(id), JSON.stringify(event) + "\n"); };
 
+  // Session that plays the first matching script rule for each sent message (permission, tool calls, reply or error).
   class FakeSession {
     constructor(id, spec) { this.id = id; this.spec = spec; this.pending = null; this.aborted = false; }
     emit(event) {

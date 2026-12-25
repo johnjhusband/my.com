@@ -1,3 +1,4 @@
+// Windows UI Automation backend for local app control; each operation runs uia.ps1 in a short PowerShell process.
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -5,6 +6,11 @@ import { dirname, join } from "node:path";
 const script = join(dirname(fileURLToPath(import.meta.url)), "uia.ps1");
 
 // Windows UI Automation backend: one short PowerShell run per operation, arguments passed as an argument list (never through a shell).
+/**
+ * @param {{spawnFn?:Function, timeoutMs?:number}} [options] spawnFn is injectable for tests; the process is killed after timeoutMs.
+ * @returns {{open:Function, read:Function, describe:Function, invoke:Function, type:Function}} Operations taking a process name
+ *   (plus a control name, and text for type) and resolving to the JSON the script prints; reject on timeout, spawn error or unparseable output.
+ */
 export function uiaBackend({ spawnFn = spawn, timeoutMs = 20000 } = {}) {
   const run = (action, process, extra = {}) => new Promise((resolve, reject) => {
     const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Action", action, "-Process", process];

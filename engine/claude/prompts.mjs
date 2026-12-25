@@ -1,9 +1,12 @@
+// Claude edition prompt wording and startup-contract location.
 import { join } from "node:path";
 
 // Claude edition wording. Same supervisor skeleton as the Copilot edition (runtime\core.mjs), different identity,
 // no corporate connectors, and a startup contract that is a committed repository document.
+/** @param {string} root Application root. @returns {string} Path of the committed startup contract, docs\CLAUDE-ONBOARDING.md. */
 export const contractPath = root => join(root, "docs", "CLAUDE-ONBOARDING.md");
 
+/** Wording fragments consumed by core.supervisorPrompt and the worker prompt; `startup(root)` returns the startup-contract paragraph. */
 export const CLAUDE_PROMPT_PARTS = {
   assistant: "Claude",
   spokenName: "Claude",

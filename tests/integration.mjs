@@ -1,3 +1,4 @@
+// Live integration check: runs the real host against the SDK to verify the supervisor allowlist, worker sessions, connector scoping, source read access and the development-worker staging path.
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";

@@ -1,9 +1,12 @@
+// Copilot edition prompt wording and startup-contract location.
 import { join } from "node:path";
 
 // Copilot edition (Cortana) wording for the supervisor and worker prompts. These strings are the 0.15.7 text verbatim;
 // tests\engine-prompts.test.mjs pins the assembled prompts by hash so a wording change here is always deliberate.
+/** @param {string} root @param {string} home @returns {string} Path of the shared startup contract file under <home>\.copilot\instructions. */
 export const contractPath = (root, home) => join(home, ".copilot", "instructions", "wiki-first.instructions.md");
 
+/** Wording fragments consumed by core.supervisorPrompt and the worker prompt; `startup(root, home)` returns the startup-contract paragraph. */
 export const COPILOT_PROMPT_PARTS = {
   assistant: "Cortana",
   spokenName: "Court Anna",

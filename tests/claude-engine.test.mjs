@@ -1,3 +1,4 @@
+// Tests the Claude engine: edition values, API-key refusal, no bypass mode, canUseTool routing, result/error handling, attachments and schema conversion.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";

@@ -1,3 +1,4 @@
+// Tests local computer control: consent store, guard refusals, controller tools, kill switch, CDP method allow-list and (when Edge exists) a real browser.
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";

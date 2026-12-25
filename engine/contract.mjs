@@ -40,10 +40,18 @@
 //   {kind:"read"|"write"|"shell"|"mcp"|"url"|"other", callId, managed:boolean, path?, toolName?, fullCommandText?}
 // `managed` marks requests no allow-all toggle may approve (vendor "managed approval"/sandbox bypass).
 
+/** Function members every engine object must provide (in addition to manifest, promptParts, startupContractPath and transcripts). @type {string[]} */
 export const ENGINE_METHODS = ["start", "stop", "hasSession", "createSession", "resumeSession", "connectorNames", "registeredConnectors", "checkConnectors", "workerNotes"];
+/** Function members every engine session object must provide (plus a truthy `id`). @type {string[]} */
 export const SESSION_METHODS = ["send", "sendAndWait", "abort", "close", "toolInventory"];
+/** The set of normalized event types an engine may emit. @type {Set<string>} */
 export const EVENT_TYPES = new Set(["user", "assistant", "tool-start", "tool-end", "idle", "error", "start"]);
 
+/**
+ * Validates that an object satisfies the engine contract.
+ * @param {object} engine Candidate engine returned by an engine module's createEngine.
+ * @returns {object} The same engine; throws an Error listing the missing members otherwise.
+ */
 export function assertEngine(engine) {
   const missing = [];
   if (!engine?.manifest?.id || !engine.manifest.harnessId) missing.push("manifest");
@@ -55,6 +63,11 @@ export function assertEngine(engine) {
   return engine;
 }
 
+/**
+ * Validates that an object satisfies the session contract.
+ * @param {object} session Candidate session.
+ * @returns {object} The same session; throws an Error listing the missing members otherwise.
+ */
 export function assertSession(session) {
   const missing = SESSION_METHODS.filter(name => typeof session?.[name] !== "function");
   if (!session?.id) missing.push("id");
@@ -62,6 +75,11 @@ export function assertSession(session) {
   return session;
 }
 
+/**
+ * Validates that a value is a normalized engine event (its type is in EVENT_TYPES).
+ * @param {{type:string}} event Candidate event.
+ * @returns {object} The same event; throws an Error otherwise.
+ */
 export function assertEvent(event) {
   if (!event || !EVENT_TYPES.has(event.type)) throw new Error(`Not a normalized engine event: ${JSON.stringify(event)?.slice(0, 120)}`);
   return event;
