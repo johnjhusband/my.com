@@ -52,6 +52,8 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 **F-26 Whisper residency.** What: the speech model unloads after idle minutes (default 10) while audio is buffered; reloads on the next speech. Use: Listening settings. Test manual: leave idle, then speak. Automated: self-test `CheckMemoryResidency`, `CheckResidency`.
 
+**F-26b Private-information filter.** What: before anything goes to the online model, a local GLiNER model (Apache-2.0, ONNX on the CPU, about 0.7 GB while loaded) replaces private items (names, emails, phones, addresses, passwords, keys, card and ID numbers, health details) with placeholders such as [EMAIL] in typed and pasted text, plain-text attachments, dictation and listening transcripts, and, through the screenshot detector seam, in the OCR text of screenshots. Rule checks stay with the existing compliance checks. If the model cannot load, crashes or takes over 30 s, the app shows the reason, holds the message and offers to send it as-is. The model unloads after 10 idle minutes. Use: Settings > Remove private information before sending (local model) (on by default); the status line shows Off, Ready, Loading, Active or Failed. Office and binary attachments are not checked. Test manual: type a fake email address and confirm the sent text shows [EMAIL]; rename the model folder and confirm the hold message. Automated: self-test `PrivacySelfTests` (fake model for failure, timeout, switch and idle; real model when installed).
+
 **F-27 Encrypted listening log.** What: transcripts are sealed per record (AES-256-GCM, key protected by DPAPI), kept 365 days, deletable. Use: Listening settings, or ask the supervisor to read or delete a day. Test manual: delete today's log and confirm it is empty. Automated: self-test `CheckLog`; `tests\listening.test.mjs` (read chunking, untrusted wrapping).
 
 ## D. Speech output
@@ -64,7 +66,7 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 ## E. Screen and computer
 
-**F-40 Screen look.** What: `screen_windows` and `screen_look` capture the screen or one window after local redaction (password boxes by UI Automation, window blocklist, OCR pattern rules); only the redacted image leaves. Use: "look at my screen". Test manual: open a page with a fake password and confirm it is black. Automated: `tests\screen.test.mjs`; self-tests `CheckPatterns`, `CheckBlocklist`, `CheckOcrFixture`, `CheckPasswordWindow`, `CheckDetectorsAndSeam`.
+**F-40 Screen look.** What: `screen_windows` and `screen_look` capture the screen or one window after local redaction (password boxes by UI Automation, window blocklist, OCR pattern rules, plus the private-information model, F-26b); only the redacted image leaves. Use: "look at my screen". Test manual: open a page with a fake password and confirm it is black. Automated: `tests\screen.test.mjs`; self-tests `CheckPatterns`, `CheckBlocklist`, `CheckOcrFixture`, `CheckPasswordWindow`, `CheckDetectorsAndSeam`.
 
 **F-41 Computer control (off by default).** What: scoped, time-boxed grants for a site or app (read or act), visible log, Ctrl+Alt+K kill switch, no credential entry, confirmation for irreversible actions. Use: Settings > Computer control, then grant a scope. Test manual: grant read on a site, ask to click, confirm it refuses; use the kill switch. Automated: `tests\control.test.mjs` (includes a real Edge test, skipped if Edge is absent).
 

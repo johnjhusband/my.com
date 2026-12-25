@@ -42,3 +42,7 @@ sherpa-onnx (org.k2fsa.sherpa.onnx; optional wake-word keyword spotter and VAD) 
 Optional wake-word models (not bundled, not downloaded by the app; placed by hand under data\speech\kws, Settings > Listening > keyword spotter, default OFF):
 sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01 keyword-spotting model (k2-fsa/sherpa-onnx release "kws-models", SHA-256 f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a) - model card states Apache License 2.0; trained on GigaSpeech, whose own data terms were not reviewed.
 Silero VAD silero_vad.onnx (snakers4/silero-vad, via the k2-fsa/sherpa-onnx "asr-models" release, SHA-256 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6) - MIT License.
+
+----------------------------------------------------------------------
+GLiNER PII model knowledgator/gliner-pii-base-v1.0 (UINT8 ONNX build model_quint8.onnx and tokenizer.json, revision 5401231a6168725c3e8c7255a8992d6160db4f3d) - Apache License 2.0 - https://huggingface.co/knowledgator/gliner-pii-base-v1.0
+Copyright Knowledgator. Downloaded by the installer into data\models\gliner (not bundled); runs locally through ONNX Runtime (MIT License, Microsoft) to find private items in text before it is sent to the online model.

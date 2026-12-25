@@ -46,6 +46,10 @@ $PiperVoices = @(
     @{ Name = 'en_GB-cori-high';     Path = 'en/en_GB/cori/high';      Sha = '470b4dd634c98f8a4850d7626ffc3dfc90774628eeef6605a6dd8f88f30a5903' },
     @{ Name = 'en_US-kristin-medium';Path = 'en/en_US/kristin/medium'; Sha = '5849957f929cbf720c258f8458692d6103fff2f0e3d3b19c8259474bb06a18d4' })
 $Kws = @{ Url = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2'; Sha = 'f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a'; Folder = 'sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01' }
+$GlinerBase = 'https://huggingface.co/knowledgator/gliner-pii-base-v1.0/resolve/5401231a6168725c3e8c7255a8992d6160db4f3d'
+$Gliner = @(
+    @{ Url = "$GlinerBase/onnx/model_quint8.onnx"; Sha = '0514C8FD86D0513CE5351A3267F132B57D5BCD8F99A90D43CDE1228092881D19'; Name = 'model_quint8.onnx' },
+    @{ Url = "$GlinerBase/tokenizer.json"; Sha = 'EE028763434D18611C1C36356EA1D050E90A9FA94EDE57FAC48B39F85F818AD1'; Name = 'tokenizer.json' })
 $Vad = @{ Url = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx'; Sha = '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6' }
 
 function Get-Verified([string]$Url, [string]$Sha, [string]$Destination) {
@@ -79,7 +83,7 @@ if ($DryRun) {
       "4  install the .NET 10 SDK privately into $InstallRoot\.tools\dotnet (the updater builds with it)",
       "5  npm install (pinned @github/copilot-sdk and its Windows runtime) in $InstallRoot",
       "6  dotnet publish -> $InstallRoot\app (restores NAudio, Whisper.net, Foundry Local, sherpa-onnx from NuGet)",
-      $(if ($SkipModels) { "7  models SKIPPED (-SkipModels)" } else { "7  hash-checked downloads into $InstallRoot\data: Piper + 6 voices, sherpa-onnx tools, Kokoro-82M; then myDot.exe --speech-check downloads Whisper (Foundry) with no microphone" }),
+      $(if ($SkipModels) { "7  models SKIPPED (-SkipModels)" } else { "7  hash-checked downloads into $InstallRoot\data: Piper + 6 voices, sherpa-onnx tools, Kokoro-82M, the GLiNER private-information model (about 205 MB); then myDot.exe --speech-check downloads Whisper (Foundry) with no microphone" }),
       $(if ($WithKeywordSpotter) { "8  optional keyword spotter + Silero VAD into data\speech\kws" } else { "7b keyword spotter and Silero VAD not requested (feature is off by default)" }),
       "8  install the Windows OCR language pack for your profile language (asks for administrator permission once)",
       "9  write data\copilot-auth.json only when -GitHubLogin is given; report whether gh is signed in",
@@ -143,7 +147,7 @@ if (-not (Test-Path $exe)) { throw 'The build did not produce app\myDot.exe.' }
 New-Item -ItemType Directory -Path (Join-Path $InstallRoot 'data') -Force | Out-Null
 
 # ---- 7. models ----
-if ($SkipModels) { Step '7. Models skipped (-SkipModels). Voices will be Windows-only and Whisper downloads on first use.' }
+if ($SkipModels) { Step '7. Models skipped (-SkipModels). Voices will be Windows-only, Whisper downloads on first use, and the private-information model downloads the first time the filter runs.' }
 else {
     Step '7. Voices and speech models'
     $voices = Join-Path $InstallRoot 'data\voices'
@@ -191,6 +195,8 @@ else {
         } else { Note 'keyword spotter present' }
         Get-Verified $Vad.Url $Vad.Sha (Join-Path $kwsDir 'silero_vad.onnx')
     }
+    # Private-information filter model (GLiNER, Apache-2.0, about 205 MB), loaded by myDot from data\models\gliner
+    foreach ($g in $Gliner) { Get-Verified $g.Url $g.Sha (Join-Path $InstallRoot "data\models\gliner\$($g.Name)") }
     Remove-Item $cache -Recurse -Force -ErrorAction SilentlyContinue
     # Whisper through Foundry Local: myDot downloads it the first time speech loads; do that now. No microphone, no audio output.
     Note 'fetching the Whisper model (this can take several minutes)'

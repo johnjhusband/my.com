@@ -92,7 +92,8 @@ flowchart TB
 | Control UI | `MainForm.Control.cs` | Consent dialog, activity feed, kill switch for computer control. |
 | Updates | `SoftwareUpdate.cs`, `UpdateSafety.cs`, `StartupRegistration.cs` | Staged install trigger, healthy marker, rollback launch, sign-in startup entry. |
 | Operations | `Telemetry.cs`, `MemoryReport.cs`, `SessionPrune.cs`, `ClipboardInbox.cs`, `WorkerSettings.cs`, `Edition.cs`, `EditionWake.cs`, `engine\copilot\CopilotAuthSettings.cs` | Hang and memory telemetry, maintenance commands, paste inbox, worker settings, edition identity, sign-in pin. |
-| Self-tests | `SelfTests.cs`, `ListeningSelfTests.cs`, `SpeechEconomySelfTests.cs`, `ScreenSelfTests.cs`, `TelemetrySelfTests.cs`, `EditionSelfTests.cs` | `myDot.exe --self-test`, synthetic data only. |
+| Private-information filter | `GlinerModel.cs`, `PrivacyFilter.cs`, `MainForm.Privacy.cs` | Local GLiNER ONNX model replaces private items before text, attachments, transcripts and screenshot OCR text leave the laptop; never throws to callers (hold and send-as-is), idle unload, Settings switch. |
+| Self-tests | `SelfTests.cs`, `PrivacySelfTests.cs`, `ListeningSelfTests.cs`, `SpeechEconomySelfTests.cs`, `ScreenSelfTests.cs`, `TelemetrySelfTests.cs`, `EditionSelfTests.cs` | `myDot.exe --self-test`, synthetic data only. |
 
 ### 5.3 Runtime components (Node, `runtime\` and `engine\`)
 
@@ -210,7 +211,7 @@ The new build writes `data\updates\healthy.json` only once the window is shown, 
   data\                everything local (never in git)
 ```
 
-`Install-MyDot.ps1` builds this on a new PC. `data\` holds: `settings.json` family (`listening-settings.json`, `voice-settings.json`, `speech-settings.json`, `worker-settings.json`, `window-settings.json`, `composer-settings.json`, `startup-settings.json`, `control-settings.json`, `copilot-auth.json`, `screen-blocklist.json`), `conversation.json`, `tasks.json`, `continuity.json`, `listening\` (encrypted daily logs), `inbox\` (pastes, screenshots), `workspaces\` (worker folders), `voices\`, `speech\` (models), `telemetry\`, `updates\` (`pending.json`, `healthy.json`, `blocked-versions.json`, `known-good\`), `app-status.json`, `listening-status.json`, `compliance.jsonl`.
+`Install-MyDot.ps1` builds this on a new PC. `data\` holds: `settings.json` family (`listening-settings.json`, `voice-settings.json`, `speech-settings.json`, `worker-settings.json`, `window-settings.json`, `composer-settings.json`, `startup-settings.json`, `control-settings.json`, `copilot-auth.json`, `screen-blocklist.json`, `privacy-settings.json`), `conversation.json`, `tasks.json`, `continuity.json`, `listening\` (encrypted daily logs), `inbox\` (pastes, screenshots), `workspaces\` (worker folders), `voices\`, `speech\` (models), `models\gliner\` (private-information model, installer-downloaded), `telemetry\`, `updates\` (`pending.json`, `healthy.json`, `blocked-versions.json`, `known-good\`), `app-status.json`, `listening-status.json`, `compliance.jsonl`.
 
 Editions each have their own root and `data\` (see `docs\ENGINES.md`).
 
@@ -250,7 +251,7 @@ Editions each have their own root and `data\` (see `docs\ENGINES.md`).
 
 - Real-device behaviour (live microphone, real Copilot sessions, real Kokoro audio) is exercised by hand, not by CI.
 - The listening log is readable by the same Windows user.
-- Screen redaction is rule-based; content the rules cannot recognise is not redacted until a local model is added (backlog B3).
+- Screen redaction is rule-based plus the local GLiNER model on the OCR text; private content that neither recognises, or that is only in the image and not in text, is not redacted. The model runs in the app process, so a native crash inside it would close the app. Office and binary attachments are not checked.
 - The installer has not been run on a clean machine.
 - `tests\integration.mjs` needs a live Copilot sign-in and is not part of `npm test`.
 

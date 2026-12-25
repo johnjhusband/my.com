@@ -112,6 +112,8 @@ internal sealed partial class MainForm : Form
         history = new ConversationStore(root);
         runtime = new RuntimeBridge(root);
         speech = new LocalSpeech(root);
+        piiFilter = new PrivacyFilter(root);
+        piiDetector = new PrivacyRegionDetector(piiFilter);
         voice = new VoiceController(root, () => recorder.IsOpen || transitioning || transcribing || exiting, text => OnUi(() => Append("Voice", text)));
         voice.StateChanged += () => OnUi(UpdateStopButton);
         stopHotkey.Pressed += () => voice.Stop();
@@ -131,6 +133,7 @@ internal sealed partial class MainForm : Form
         telemetry.AttachUiThread();
         Telemetry.Current = telemetry;
         telemetry.Gauges = TelemetryGauges;
+        InitPrivacy();
         RenderHistory();
         request.Text = history.Composer.Draft;
         request.TextChanged += (_, _) => history.SaveDraft(request.Text);
@@ -275,6 +278,7 @@ internal sealed partial class MainForm : Form
         settingsMenu.Items.Add("Retry speech setup", null, async (_, _) => await PrepareSpeechAsync());
         settingsMenu.Items.Add("Voice settings (voice, speed, volume, test)...", null, (_, _) => ShowVoiceSettings());
         settingsMenu.Items.Add("Computer control (off by default)...", null, (_, _) => ShowControlSettings());
+        AddPrivacyMenuItem(settingsMenu);
         settingsMenu.Items.Add(new ToolStripSeparator());
         var startup = new ToolStripMenuItem("Open myDot at Windows sign-in") { Checked = StartupRegistration.Preferred(root) };
         startup.Click += (_, _) =>
@@ -394,9 +398,9 @@ internal sealed partial class MainForm : Form
         workersPage.Controls.Add(split);
         approvalsPage.Controls.Add(approvals);
         layout.Controls.Add(tabs, 0, 3);
-        var status = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(2, 8, 0, 0), Tag = "page" };
-        status.RowStyles.Add(new(SizeType.Percent, 50)); status.RowStyles.Add(new(SizeType.Percent, 50));
-        status.Controls.Add(runtimeStatus, 0, 0); status.Controls.Add(speechStatus, 0, 1);
+        var status = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(2, 8, 0, 0), Tag = "page" };
+        status.RowStyles.Add(new(SizeType.Percent, 34)); status.RowStyles.Add(new(SizeType.Percent, 33)); status.RowStyles.Add(new(SizeType.Percent, 33));
+        status.Controls.Add(runtimeStatus, 0, 0); status.Controls.Add(speechStatus, 0, 1); status.Controls.Add(privacyStatus, 0, 2);
         layout.Controls.Add(status, 0, 4);
         Controls.Add(layout);
         Controls.Add(BuildListenBanner());
@@ -822,15 +826,21 @@ internal sealed partial class MainForm : Form
         if (text.Length == 0 && staged.Count == 0) return;
         if (text.Length == 0) text = "(see pasted attachments)";
         if (!ready) { Append("myDot", $"{Edition.Current.EngineLabel} is not ready. The request remains in the input box."); return; }
+        if (piiGateBusy) return;
+        piiGateBusy = true;
         try
         {
             var attachments = staged.ToList();
+            // Everything the engine will see is cleaned first; a held request stays in the input box.
+            if (await PrivacyGateAsync(text, "this request", attachments) is not { } cleaned) return;
+            text = cleaned;
             var pending = history.Queue(text, attachments);
             request.Clear();
             staged.Clear(); chips.Controls.Clear();
             await runtime.SendAsync(new { type = "submit", id = pending.Id, text, attachments = AttachmentPayload(attachments) });
         }
         catch (Exception e) { Append("Runtime", e.Message); }
+        finally { piiGateBusy = false; }
     }
 
     private string lastDictationEngine = "";
@@ -1179,7 +1189,16 @@ internal sealed partial class MainForm : Form
     {
         var id = SelectedId();
         if (id == null) return;
-        try { await runtime.SendAsync(new { type, id, text }); }
+        try
+        {
+            if (text.Trim().Length > 0)
+            {
+                var cleaned = await PrivacyGateAsync(text, "this follow-up");
+                if (cleaned == null) return;
+                text = cleaned;
+            }
+            await runtime.SendAsync(new { type, id, text });
+        }
         catch (Exception e) { Append("Runtime", e.Message); }
     }
     private void OpenFolder(bool editor)
@@ -1621,6 +1640,7 @@ internal sealed partial class MainForm : Form
         voice.Shutdown();
         recorder.Dispose();
         listening.Dispose(); meeting.Dispose(); flash.Stop();
+        piiIdle.Stop(); piiFilter.Dispose();
         SystemEvents.SessionSwitch -= OnSessionSwitch;
         SystemEvents.PowerModeChanged -= OnPower;
         tray.Visible = false;

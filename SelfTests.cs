@@ -102,6 +102,7 @@ internal static class SelfTests
                 ListeningSelfTests.Run(testRoot, tests);
                 SpeechEconomySelfTests.Run(testRoot, tests);
                 ScreenSelfTests.Run(testRoot, tests);
+                PrivacySelfTests.Run(testRoot, RealRoot, tests);
             }
             finally
             {

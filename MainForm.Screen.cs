@@ -24,6 +24,7 @@ internal sealed partial class MainForm
                 {
                     if (scope is not ("screen" or "window")) throw new ArgumentException("scope must be \"screen\" or \"window\".");
                     var r = ScreenLook.Run(root, scope, window);
+                    GateScreenshot(r);
                     result = new { path = r.Path, name = r.Name, width = r.Width, height = r.Height, kind = r.Kind, target = r.Target, redacted = r.Redacted, blocked = r.Blocked, detectors = r.Detectors, note = r.Note };
                 }
                 else throw new ArgumentException("Unknown screen action.");
