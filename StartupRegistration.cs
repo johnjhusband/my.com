@@ -19,7 +19,7 @@ internal static class StartupRegistration
             using var json = JsonDocument.Parse(File.ReadAllText(path));
             return json.RootElement.GetProperty("enabled").GetBoolean();
         }
-        catch { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return true; }
     }
     // Cortana's command (and so its registry entry) is exactly the 0.15.7 string; another edition adds --edition and uses its own value name.
     public static string Command(string root) =>

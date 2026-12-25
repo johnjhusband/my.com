@@ -34,15 +34,15 @@ internal sealed class WakeVoter : IDisposable
 /// <summary>Locates the keyword-spotter and VAD model files and creates a <see cref="WakeVoter"/> when they are available.</summary>
 internal static class WakeVoterFactory
 {
-    // Default locations under the app data folder; both can be overridden in Listening settings.
+    // Default locations under the app data folder; they are fixed so a settings file cannot point the native loaders elsewhere.
     public static string DefaultKeywordFolder(string root) => Path.Combine(root, "data", "speech", "kws");
     public static string DefaultVadPath(string root) => Path.Combine(root, "data", "speech", "kws", "silero_vad.onnx");
 
     /// <summary>Returns a short reason when the required model files are missing, or null when all are present.</summary>
     public static string? Missing(string root, ListeningSettings settings)
     {
-        var folder = string.IsNullOrWhiteSpace(settings.KeywordModelFolder) ? DefaultKeywordFolder(root) : settings.KeywordModelFolder;
-        var vad = string.IsNullOrWhiteSpace(settings.VadModelPath) ? DefaultVadPath(root) : settings.VadModelPath;
+        var folder = DefaultKeywordFolder(root);
+        var vad = DefaultVadPath(root);
         if (!Directory.Exists(folder)) return "keyword model folder not found";
         foreach (var part in new[] { "encoder", "decoder", "joiner" })
             if (SherpaKeywordDetector.FindModel(folder, part) == null) return $"keyword model {part} file missing";
@@ -62,8 +62,8 @@ internal static class WakeVoterFactory
         if (missing != null) { status = "unavailable: " + missing; return null; }
         try
         {
-            var folder = string.IsNullOrWhiteSpace(settings.KeywordModelFolder) ? DefaultKeywordFolder(root) : settings.KeywordModelFolder;
-            var vad = string.IsNullOrWhiteSpace(settings.VadModelPath) ? DefaultVadPath(root) : settings.VadModelPath;
+            var folder = DefaultKeywordFolder(root);
+            var vad = DefaultVadPath(root);
             var voter = new WakeVoter(new SherpaKeywordDetector(folder), new SileroSpeechGate(vad));
             status = "on";
             return voter;

@@ -457,7 +457,7 @@ internal sealed partial class MainForm
                 }
                 case "pause":
                 {
-                    var minutes = Num("minutes");
+                    var minutes = Num("minutes") is { } m0 && double.IsFinite(m0) && m0 > 0 ? Math.Min(m0, 720) : (double?)null;
                     listening.Pause(minutes);
                     Append("Listening", minutes is > 0 ? $"The supervisor paused listening for {Math.Min(minutes.Value, 720):0.#} minutes." : "The supervisor paused listening until resumed.");
                     _ = SendVoiceResponseAsync(id, new { ok = true, state = listening.Info.State.ToString(), label = ListeningController.Label(listening.Info.State) }, null);

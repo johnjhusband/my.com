@@ -4,7 +4,7 @@
  */
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";
-import { existsSync, readFileSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, rmSync, unlinkSync, realpathSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { Ledger, Decisions, harnessList, TERMINAL, COORDINATOR_TOOLS, validateTitle, normalizeTopic, coordinatorSpec, allowAllDecision, enqueue, startupPrompt, ContractProgress, taskListing, taskDetail } from "./core.mjs";
 import { lifecycleSettings, RUNNING_LIMIT, WARM_STATE, runningCount, poolStats, planWarm, planRoom, expiredWarm, TurnTracker, createKindRegistry } from "./lifecycle.mjs";
@@ -20,7 +20,6 @@ import { validateAttachments, describeAttachments, nativeAttachments, isInboxRea
 import { checkReply, logCompliance } from "./compliance.mjs";
 import { createScreenTools, SCREEN_PROMPT } from "./screen.mjs";
 import { homedir } from "node:os";
-import { realpathSync } from "node:fs";
 
 const root = resolve(process.argv[2] || ".");
 const data = join(root, "data");
@@ -318,12 +317,15 @@ async function getSupervisor() {
       }),
     tool("listening_pause", "Pause always-on listening (capture is stopped) for `minutes` (1-720) or, if omitted, until listening_resume. Does not change privacy mode.",
       { minutes: { type: "number", description: "Minutes to pause; omit for until resumed." } }, [],
-      ({ minutes }) => listeningCall("pause", { minutes })),
+      ({ minutes }) => listeningCall("pause", { minutes: Number.isFinite(Number(minutes)) && minutes !== null ? Math.min(720, Math.max(1, Math.floor(Number(minutes)))) : undefined })),
     tool("listening_resume", "End a listening pause. Cannot lift privacy mode, a meeting policy or the Listening mode setting: only the user can.", {}, [],
       () => listeningCall("resume", {})),
-    tool("listening_delete", "Permanently delete encrypted listening logs: scope \"today\" or \"all\". Irreversible: first ask the user to confirm in plain words, then pass confirm true.",
-      { scope: { type: "string", enum: ["today", "all"] }, confirm: { type: "boolean" } }, ["scope", "confirm"],
-      ({ scope, confirm }) => confirm === true ? listeningCall("delete", { scope }) : ({ ok: false, error: { code: "not-confirmed", message: "Ask the user to confirm the deletion, then call again with confirm true." } })),
+    tool("listening_delete", "Permanently delete encrypted listening logs: scope \"today\" or \"all\". Irreversible: the app shows the user a confirmation dialog and nothing is deleted unless the user answers yes there.",
+      { scope: { type: "string", enum: ["today", "all"] } }, ["scope"],
+      async ({ scope }) => {
+        const yes = await appCall("confirm", { text: scope === "all" ? "Permanently delete ALL encrypted listening logs." : "Permanently delete today's encrypted listening logs." }, "control", 120000).then(answer => answer === true, () => false);
+        return yes ? listeningCall("delete", { scope }) : { ok: false, error: { code: "not-confirmed", message: "The user did not confirm the deletion in the app dialog. Nothing was deleted." } };
+      }),
     ...createScreenTools({ root, appCall, resolveWorker: reference => ledger.resolve(reference).id,
       sendToSupervisor: async (text, attachments) => (await getSupervisor()).send({ text, attachments, mode: "immediate" }),
       sendToWorker: (id, text, attachments) => messageWorker(id, text, "enqueue", attachments) }).map(definition => tool(...definition)),

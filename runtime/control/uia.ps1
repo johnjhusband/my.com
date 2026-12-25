@@ -11,7 +11,12 @@ param(
 $ErrorActionPreference = 'Stop'
 function Done($o) { $o | ConvertTo-Json -Depth 6 -Compress; exit 0 }
 if ($Action -eq 'open') {
-    Start-Process -FilePath $Process
+    # Launch only a program that resolves (via PATH, never the current folder) into Windows, Program Files or the Store app aliases.
+    $found = Get-Command -Name $Process -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $roots = @($env:windir, $env:ProgramFiles, ${env:ProgramFiles(x86)}, (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps')) | Where-Object { $_ }
+    $allowed = $found -and ($roots | Where-Object { $found.Source.StartsWith($_.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase) })
+    if (-not $allowed) { Done @{ ok = $false; code = 'not-found'; message = "$Process is not an installed program that can be opened." } }
+    Start-Process -FilePath $found.Source
     Done @{ ok = $true; opened = $Process }
 }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes

@@ -174,7 +174,7 @@ internal sealed partial class MainForm : Form
             if (e.KeyCode == Keys.Enter)
             {
                 e.SuppressKeyPress = true; e.Handled = true;
-                if (!e.Control && ComposerSettings.ForEnter(e.Alt, e.Shift, e.Control) == EnterAction.Newline) request.SelectedText = Environment.NewLine;
+                if (!e.Control && ComposerSettings.ForEnter(e.Alt, e.Shift) == EnterAction.Newline) request.SelectedText = Environment.NewLine;
                 else await SubmitAsync();
             }
             else if (e.Control && e.KeyCode == Keys.V && !ClipboardInbox.IsPlainTextPaste()) { e.SuppressKeyPress = true; e.Handled = true; PasteClipboard(); }
@@ -887,7 +887,22 @@ internal sealed partial class MainForm : Form
     // Dispatches a message from the runtime bridge by its type (ready, history, accepted, task updates, tool requests, updates...); runs on the UI thread.
     private void Receive(JsonElement message)
     {
-        var type = message.GetProperty("type").GetString();
+        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("type", out var typeElement) || typeElement.ValueKind != JsonValueKind.String)
+        {
+            telemetry?.Event("bridge-bad-message", ("type", "(none)"));
+            return;
+        }
+        var type = typeElement.GetString();
+        try { ReceiveCore(message, type); }
+        // A malformed message from the runtime is dropped; it must never reach the UI thread's unhandled-exception dialog.
+        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or FormatException or InvalidCastException or ArgumentException or NullReferenceException or OverflowException)
+        {
+            telemetry?.Event("bridge-bad-message", ("type", type), ("error", e.GetType().Name));
+        }
+    }
+
+    private void ReceiveCore(JsonElement message, string? type)
+    {
         using var receiveScope = Telemetry.Op("bridge-message:" + type);
         switch (type)
         {
@@ -1121,7 +1136,7 @@ internal sealed partial class MainForm : Form
         if (hideFinished.Checked && IsFinishedState(state)) { if (row != null) tasks.Items.Remove(row); return; }
         if (row == null) { row = new ListViewItem { Name = id, Text = "" }; row.SubItems.Add(""); row.SubItems.Add(id[..Math.Min(8, id.Length)]); tasks.Items.Add(row); }
         var objective = task.GetProperty("objective").GetString()!;
-        var title = task.TryGetProperty("title", out var t) ? CleanTitle(t.GetString() ?? "") : "";
+        var title = task.TryGetProperty("title", out var t) && t.ValueKind == JsonValueKind.String ? CleanTitle(t.GetString() ?? "") : "";
         if (title.Length == 0) title = "(untitled - ask supervisor to name it)";
         row.Text = title;
         row.SubItems[1].Text = state;
@@ -1138,6 +1153,9 @@ internal sealed partial class MainForm : Form
     }
     private void UpdateTask(JsonElement task)
     {
+        if (task.ValueKind != JsonValueKind.Object) return;
+        foreach (var required in new[] { "id", "state", "objective" })
+            if (!task.TryGetProperty(required, out var field) || field.ValueKind != JsonValueKind.String) return;
         var id = task.GetProperty("id").GetString()!;
         taskData[id] = task.Clone();
         ApplyTaskRow(taskData[id]);
@@ -1148,7 +1166,7 @@ internal sealed partial class MainForm : Form
     private string? SelectedId() => tasks.SelectedItems.Count > 0 ? tasks.SelectedItems[0].Name : null;
     private void AddActivity(string id, JsonElement entry, bool live)
     {
-        static string Field(JsonElement e, string name) => e.TryGetProperty(name, out var v) ? v.GetString() ?? "" : "";
+        static string Field(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
         var stamp = DateTime.TryParse(Field(entry, "t"), null, System.Globalization.DateTimeStyles.RoundtripKind, out var when) ? when.ToLocalTime() : DateTime.Now;
         if (!feeds.TryGetValue(id, out var list)) feeds[id] = list = new();
         var line = $"{stamp:HH:mm:ss}  [{Field(entry, "kind")}] {Field(entry, "summary")}";
@@ -1171,7 +1189,7 @@ internal sealed partial class MainForm : Form
     {
         var id = SelectedId();
         if (id == null || !taskData.TryGetValue(id, out var task)) return;
-        static string Read(JsonElement task, string name) => task.TryGetProperty(name, out var value) ? value.GetString() ?? "" : "";
+        static string Read(JsonElement task, string name) => task.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
         var idle = lastActivity.TryGetValue(id, out var seen) ? $"last activity {seen:HH:mm:ss} ({(int)(DateTime.Now - seen).TotalSeconds}s ago at refresh)" : "no activity recorded";
         detail.Text = $"{(CleanTitle(Read(task, "title")) is { Length: > 0 } shown ? shown : "(untitled)")}\r\nID: {id} (secondary)\r\nState: {Read(task, "state")}\r\nActivity: {idle}\r\nWorkspace: {Read(task, "workspace")}\r\n\r\n{Read(task, "objective")}\r\n\r\n{Read(task, "log")}\r\n{Read(task, "error")}\r\n\r\nRESULT / EVIDENCE\r\n{Read(task, "result")}";
     }
@@ -1209,7 +1227,7 @@ internal sealed partial class MainForm : Form
         var id = message.GetProperty("id").GetString()!;
         var taskId = message.GetProperty("taskId").GetString()!;
         var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-        panel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(980, 0), Text = $"Worker {taskId[..8]} requests permission (expires in 5 minutes):\n{message.GetProperty("details").GetRawText()}" });
+        panel.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(980, 0), Text = $"Worker {(taskId.Length > 8 ? taskId[..8] : taskId)} requests permission (expires in 5 minutes):\n{(message.GetProperty("details").GetRawText() is { Length: > 2000 } raw ? raw[..2000] + "…" : message.GetProperty("details").GetRawText())}" });
         var buttons = new FlowLayoutPanel { AutoSize = true };
         AddButton(buttons, "Approve once", async (_, _) => await Decide(true));
         AddButton(buttons, "Deny", async (_, _) => await Decide(false));

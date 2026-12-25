@@ -4,78 +4,13 @@ namespace MyDot;
 /// <summary>Process entry point and diagnostic command-line modes.</summary>
 internal static class Program
 {
-    // Synthesizes silently (volume 0) to prove the offline voice pipeline works; writes data\voice-check.json.
-    private static int VoiceCheck(string root)
-    {
-        var engine = new VoiceEngine(root);
-        var voices = engine.Voices();
-        var chosen = VoicePicker.Choose(voices, null);
-        string? error = null;
-        try { engine.SpeakAsync("Voice check.", new VoiceSettings { Volume = 0 }, CancellationToken.None).GetAwaiter().GetResult(); }
-        catch (Exception e) { error = e.ToString(); }
-        File.WriteAllText(Path.Combine(root, "data", "voice-check.json"),
-            System.Text.Json.JsonSerializer.Serialize(new { voices, chosen, error }));
-        return error == null ? 0 : 1;
-    }
-
-    private const string SampleText = "Hello John. This is a short sample of my voice. All systems are running, and nothing needs your attention.";
-
-    // Renders a short sample WAV per installed neural voice and reports duration and sample rate.
-    private static int VoiceSamples(string root, string folder, string sampleText)
-    {
-        Directory.CreateDirectory(folder);
-        var engine = new VoiceEngine(root);
-        var report = new List<object>();
-        var failed = false;
-        foreach (var voice in engine.KokoroVoices())
-        {
-            var path = Path.Combine(folder, voice.Id[KokoroCatalog.Prefix.Length..] + ".wav");
-            try
-            {
-                engine.RenderKokoroAsync(voice, sampleText, 1.0, path, CancellationToken.None).GetAwaiter().GetResult();
-                using var reader = new NAudio.Wave.WaveFileReader(path);
-                report.Add(new { voice.Id, voice.Name, path, seconds = Math.Round(reader.TotalTime.TotalSeconds, 2), sampleRate = reader.WaveFormat.SampleRate, bytes = new FileInfo(path).Length });
-            }
-            catch (Exception e) { failed = true; report.Add(new { voice.Id, error = e.Message }); }
-        }
-        foreach (var voice in engine.PiperVoices())
-        {
-            var path = Path.Combine(folder, voice.Id[PiperCatalog.Prefix.Length..] + ".wav");
-            try
-            {
-                engine.RenderPiperAsync(voice, sampleText, 0.95, path, CancellationToken.None).GetAwaiter().GetResult();
-                using var reader = new NAudio.Wave.WaveFileReader(path);
-                report.Add(new { voice.Id, voice.Name, path, seconds = Math.Round(reader.TotalTime.TotalSeconds, 2), sampleRate = reader.WaveFormat.SampleRate, bytes = new FileInfo(path).Length });
-            }
-            catch (Exception e) { failed = true; report.Add(new { voice.Id, error = e.Message }); }
-        }
-        File.WriteAllText(Path.Combine(folder, "samples.json"), System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-        return failed || report.Count == 0 ? 1 : 0;
-    }
-
-    /// <summary>Runs a headless diagnostic mode (--self-test, --voice-*, --speech-check, etc.) if requested, otherwise enforces a single instance and runs <see cref="MainForm"/> on the STA thread. Returns the process exit code.</summary>
+    /// <summary>Runs a headless diagnostic mode (--self-test, --speech-check, --prune-sessions, --memory-report) if requested, otherwise enforces a single instance and runs <see cref="MainForm"/> on the STA thread. Returns the process exit code.</summary>
     [STAThread]
     private static int Main(string[] args)
     {
         var root = FindRoot(args);
         Directory.CreateDirectory(Path.Combine(root, "data"));
         if (args.Contains("--self-test")) return SelfTests.Run(root);
-        if (args.Contains("--meeting-probe"))
-        {
-            var sticky = false;
-            if (args.Contains("--force-ui"))
-            {
-                // Diagnostic: read the Teams windows even without a call, to show what UI Automation can see.
-                var hits = new List<string>();
-                var seen = MeetingMonitor.ScanTeamsWindows(hits, out var stopped, out var note);
-                Console.WriteLine($"examined={seen} hits=[{string.Join(" | ", hits)}] stopped={stopped} note={note}");
-                return 0;
-            }
-            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(MeetingMonitor.Probe(ref sticky), new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
-            return 0;
-        }
-        if (args.Contains("--voice-check")) return VoiceCheck(root);
-        if (Array.IndexOf(args, "--voice-samples") is var samples and >= 0 && samples + 1 < args.Length) return VoiceSamples(root, Path.GetFullPath(args[samples + 1]), samples + 2 < args.Length ? args[samples + 2] : SampleText);
         if (args.Contains("--speech-check")) return SpeechChecks.RunAsync(root, args).GetAwaiter().GetResult();
         if (args.Contains("--prune-sessions")) return SessionPrune.RunCommand(root, args);
         if (args.Contains("--memory-report")) return MemoryReport.RunCommand(root, args);

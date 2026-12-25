@@ -19,10 +19,6 @@ internal interface IListenTranscriber
     bool Ready { get; }
     /// <summary>Transcribes a 16 kHz mono WAV file and returns the text; may block.</summary>
     string Transcribe(string wavPath, CancellationToken token);
-    /// <summary>Engine name reported in the status file.</summary>
-    string Engine => "whisper";
-    /// <summary>Optional engine detail reported in the status file.</summary>
-    string EngineDetail => "";
 }
 
 /// <summary>Transcriber backed by the local Whisper model (<see cref="LocalSpeech"/>), biased with the edition's wake-word vocabulary.</summary>
@@ -109,7 +105,8 @@ internal sealed class ListeningController : IDisposable
     private string? lastStatusJson;
     private string lastMeetingReason = "";
     private bool disposed;
-    private TimeSpan lastCpu = Process.GetCurrentProcess().TotalProcessorTime;
+    private TimeSpan lastCpu = CpuTime();
+    private static TimeSpan CpuTime() { using var self = Process.GetCurrentProcess(); return self.TotalProcessorTime; }
     private DateTimeOffset lastCpuAt = DateTimeOffset.UtcNow;
     private double cpuPercent;
 
@@ -152,7 +149,7 @@ internal sealed class ListeningController : IDisposable
         {
             worker = new Thread(WorkerLoop) { IsBackground = true, Name = "myDot listening transcriber", Priority = ThreadPriority.BelowNormal };
             worker.Start();
-            timer = new System.Threading.Timer(_ => { try { Reconcile(true); } catch { } }, null, 500, 500);
+            timer = new System.Threading.Timer(_ => { try { Reconcile(true); } catch (Exception e) { lastError = "reconcile: " + e.Message; } }, null, 500, 500);
         }
     }
 
@@ -161,7 +158,6 @@ internal sealed class ListeningController : IDisposable
     private long speechSeenTicks;
     private string? pendingText;
     private DateTimeOffset pendingOpened, pendingActivity;
-    private string pendingReason = "";
 
     // True while a wake request is open and the rest of the sentence is still being collected.
     public bool RequestOpen { get { lock (sync) return state == ListenState.Listening && pendingText != null; } }
@@ -173,14 +169,13 @@ internal sealed class ListeningController : IDisposable
 
     private TimeSpan EndPause => TimeSpan.FromSeconds(Math.Clamp(settings.RequestEndSeconds, 0, 30));
 
-    private void CancelPendingLocked() { pendingText = null; pendingReason = ""; }
+    private void CancelPendingLocked() { pendingText = null; }
 
     // Submits the open request as one combined turn once the speaker has paused long enough (or after 60 s).
     /// <summary>Delivers an open request through <see cref="ListeningOptions.OnWake"/> once speech has paused for the configured request-end time, or after <see cref="ListeningSettings.MaxRequestSeconds"/>; cancels it if listening is no longer active.</summary>
     public void PollRequest()
     {
         string? send;
-        string reason;
         DateTimeOffset at;
         lock (sync)
         {
@@ -205,10 +200,8 @@ internal sealed class ListeningController : IDisposable
             var due = now - pendingOpened >= TimeSpan.FromSeconds(ListeningSettings.MaxRequestSeconds)
                 || (pause <= TimeSpan.Zero) || (idle && now - activity >= pause);
             if (!due) return;
-            send = pendingText; reason = pendingReason; at = now;
+            send = pendingText; at = now;
             CancelPendingLocked();
-            lastWakeRaw = send.Length > 500 ? send[..500] : send;
-            lastWakeReason = reason;
             lastWakeAt = at;
         }
         Interlocked.Increment(ref wakeRequests);
@@ -257,9 +250,6 @@ internal sealed class ListeningController : IDisposable
         Reconcile(false);
         return now;
     }
-
-    /// <summary>Sets privacy mode explicitly; no-op if unchanged.</summary>
-    public void SetPrivacy(bool on) { lock (sync) { if (settings.Privacy == on) return; settings.Privacy = on; Save(); } Reconcile(false); }
 
     /// <summary>Pauses listening for <paramref name="minutes"/> (capped at 720), or indefinitely when null or not positive.</summary>
     public void Pause(double? minutes)
@@ -310,7 +300,7 @@ internal sealed class ListeningController : IDisposable
     /// <summary>Reads decrypted log entries for a local day; see <see cref="ListeningLog.ReadDay"/>.</summary>
     public LogReadResult Read(DateOnly day, TimeOnly? start, TimeOnly? end, string? query) => log.ReadDay(day, start, end, query);
 
-    private void Save() { try { settings.Save(o.SettingsPath); } catch (IOException) { } }
+    private void Save() { try { settings.Save(o.SettingsPath); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { lastError = "settings save: " + e.Message; } }
 
     // ---- state machine --------------------------------------------------------------------------------------
 
@@ -622,6 +612,7 @@ internal sealed class ListeningController : IDisposable
         var context = signal.Detected ? $"meeting:{signal.App}:{(signal.Recording == RecordingState.On ? "recording-on" : "recording-not-confirmed")}" : "no-meeting";
                 context += wakeMatched ? ";wake:matched" : voted ? ";wake:vote" : ";wake:none";
         try { log.Append(startedAt, "mic", context, text); } catch (Exception error) { lastError = "log write: " + error.Message; }
+        if (log.KeyWarning is { } keyWarning) lastError = keyWarning;
         Interlocked.Increment(ref transcribed);
         lastSegmentAt = o.Now();
         var requests = new List<string>();
@@ -632,7 +623,7 @@ internal sealed class ListeningController : IDisposable
             if (pendingText != null)
             {
                 // The wake request is still open: this segment is its continuation, not a new request.
-                // A repeat of the open request (John saying it again) must neither be appended nor restart the end-of-speech wait.
+                // A repeat of the open request (the user saying it again) must neither be appended nor restart the end-of-speech wait.
                 var seenWords = WakeNorm(pendingText);
                 var newWords = WakeNorm(WakeWord.MatchAll(text) is { Count: > 0 } h && h[0].Request.Length > 0 ? h[0].Request : text);
                 if (newWords.Count > 0 && newWords.All(seenWords.Contains)) { /* repeat */ }
@@ -652,7 +643,6 @@ internal sealed class ListeningController : IDisposable
                     pendingText = string.Join(" ", requests);
                     pendingOpened = o.Now();
                     pendingActivity = segmentActivity;
-                    pendingReason = result.Requests[0].Reason + (result.Requests.Count > 1 ? $" (+{result.Requests.Count - 1} more)" : "");
                 }
             }
         }
@@ -661,7 +651,6 @@ internal sealed class ListeningController : IDisposable
     }
     private static HashSet<string> WakeNorm(string t) =>
         t.ToLowerInvariant().Split(new[] { ' ', ',', '.', '!', '?', ';', ':', '\'', '’' }, StringSplitOptions.RemoveEmptyEntries).ToHashSet();
-    private string? lastWakeRaw, lastWakeReason;
     private DateTimeOffset lastWakeAt;
 
     internal void CompleteForTest(SpeechSegment segment, string raw) => Complete(new Queued(segment, o.Now(), epoch), raw);
@@ -702,7 +691,7 @@ internal sealed class ListeningController : IDisposable
     {
         var wallMs = (DateTimeOffset.UtcNow - lastCpuAt).TotalMilliseconds;
         if (wallMs <= 4000) return;
-        var cpu = Process.GetCurrentProcess().TotalProcessorTime;
+        var cpu = CpuTime();
         cpuPercent = Math.Round((cpu - lastCpu).TotalMilliseconds / wallMs / Environment.ProcessorCount * 100, 2);
         lastCpu = cpu; lastCpuAt = DateTimeOffset.UtcNow;
     }
@@ -721,7 +710,7 @@ internal sealed class ListeningController : IDisposable
         }
     }
 
-    /// <summary>Snapshot of state and counters, serialized to the local status file; includes the last wake request text.</summary>
+    /// <summary>Snapshot of state and counters, serialized to the local status file; includes the time of the last wake request.</summary>
     public object StatusObject()
     {
         var signal = o.Meeting.Current;
@@ -746,13 +735,11 @@ internal sealed class ListeningController : IDisposable
                 segmentsDroppedEmpty = Interlocked.Read(ref droppedEmpty),
                 segmentsDroppedNonSpeech = Interlocked.Read(ref droppedNonSpeech),
                 wakeRequests,
-                lastWakeRaw,
-                lastWakeReason,
                 lastWakeTime = lastWakeAt == default ? null : lastWakeAt.ToString("o"),
                 modelLatencyMs = Math.Round(lastLatencyMs),
                 averageModelLatencyMs = Math.Round(avgLatencyMs),
                 speechReady = o.Transcriber.Ready,
-                engine = new { active = o.Transcriber.Engine, detail = o.Transcriber.EngineDetail },
+                engine = new { active = "whisper" },
                 meeting = new { detected = signal.Detected, app = signal.App, recording = signal.Recording.ToString(), policy = settings.MeetingPolicy.ToString(), decision = lastMeetingReason, evidence = signal.Evidence },
                 mic = new { blocks, silentBlocks, silentBlocksBeforeFirstSignal = silentAtStart, msToFirstSignal = firstSignalMs, gaps, maxGapMs = Math.Round(maxGapMs), deviceChanges, reopens, captureErrors, gainCorrections, lastError },
                 retentionDays = ListeningSettings.RetentionDays,

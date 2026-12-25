@@ -393,7 +393,7 @@ internal static class VoiceCommands
     }
 
     /// <summary>Short sentence used to demonstrate a voice.</summary>
-    public static string SampleText(VoiceChoice v) => $"Hello John, this is {FirstName(v)}. This is how I sound when I read your replies.";
+    public static string SampleText(VoiceChoice v) => $"Hello, this is {FirstName(v)}. This is how I sound when I read your replies.";
 
     // Applies a requested change to a copy of the settings; throws ArgumentException (user-readable) for unknown voices.
     /// <summary>Applies the change to a copy of the settings (speed clamped 0.5-1.8, volume 0-1, relative steps 0.15 and 0.1) and lists what changed; throws ArgumentException for unknown voices.</summary>
@@ -560,7 +560,7 @@ internal sealed class KokoroText : IDisposable
     /// <summary>Words that could not be pronounced at all (the engine will drop them).</summary>
     public IReadOnlyList<string> Unresolved { get; private init; } = Array.Empty<string>();
     private KokoroText(string text, string? file) { Text = text; LexiconFile = file; }
-    public void Dispose() { if (LexiconFile != null) try { File.Delete(LexiconFile); } catch (IOException) { /* temp file */ } }
+    public void Dispose() { if (LexiconFile != null) try { File.Delete(LexiconFile); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* temp file */ } }
 
     private static readonly Dictionary<string, Dictionary<string, string>> Cache = new();
     private static readonly string[] Ones = { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen" };
@@ -878,7 +878,7 @@ internal sealed class VoiceEngine
         await PlayAsync(reader, token);
     }
 
-    private static void DeleteQuietly(string path) { try { File.Delete(path); } catch (IOException) { /* temp file, removed later */ } }
+    private static void DeleteQuietly(string path) { try { File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* temp file, removed later */ } }
 
     // Speaks the chunks of one reply in order. With a Kokoro voice the next chunk is synthesized while the current one plays,
     // so long replies have no gaps; a pipeline failure falls back to the per-chunk path (and its voice fallback) for the rest.
@@ -897,7 +897,7 @@ internal sealed class VoiceEngine
                 return;
             }
             catch (OperationCanceledException) { throw; }
-            catch (Exception) { /* continue below with the chunks not yet spoken */ }
+            catch (Exception e) { notice?.Invoke("Streaming speech failed (" + e.Message + "); speaking chunk by chunk."); }
         }
         for (var i = done; i < chunks.Count; i++)
         {
@@ -922,18 +922,6 @@ internal sealed class VoiceEngine
     {
         try { return new NAudio.Wave.SampleProviders.OffsetSampleProvider(source.ToSampleProvider()) { DelayBy = TimeSpan.FromMilliseconds(120) }.ToWaveProvider(); }
         catch (Exception) { return source; }
-    }
-
-    // Renders one voice to a WAV file with the same Piper arguments used for playback (samples and checks).
-    /// <summary>Renders text to <paramref name="wavPath"/> with Piper; throws InvalidOperationException if the engine fails.</summary>
-    public async Task RenderPiperAsync(PiperVoice voice, string text, double speed, string wavPath, CancellationToken token)
-    {
-        using var process = StartPiper(voice, speed, wavPath);
-        await process.StandardInput.WriteLineAsync(text);
-        process.StandardInput.Close();
-        var errors = process.StandardError.ReadToEndAsync(token);
-        await process.WaitForExitAsync(token);
-        if (process.ExitCode != 0 || !File.Exists(wavPath)) throw new InvalidOperationException($"Piper failed: {Tail(await errors)}");
     }
 
     private Process StartPiper(PiperVoice voice, double speed, string? outputFile)
@@ -1109,7 +1097,7 @@ internal sealed class VoiceController
     public Task TestAsync(VoiceSettings candidate)
     {
         Stop();
-        return SpeakOneAsync("Hello John. This is my voice. All systems are running.", candidate, report: true);
+        return SpeakOneAsync("Hello. This is my voice. All systems are running.", candidate, report: true);
     }
 
     /// <summary>Stops any speech in progress.</summary>

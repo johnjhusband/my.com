@@ -42,8 +42,15 @@ internal sealed class RuntimeBridge : IAsyncDisposable
         process.OutputDataReceived += (_, e) =>
         {
             if (e.Data == null) return;
-            try { using var json = JsonDocument.Parse(e.Data); Message?.Invoke(json.RootElement.Clone()); }
+            if (e.Data.Length > 4_000_000) { Failed?.Invoke("Runtime returned an oversized protocol line."); return; }
+            try
+            {
+                using var json = JsonDocument.Parse(e.Data);
+                if (json.RootElement.ValueKind != JsonValueKind.Object) { Failed?.Invoke("Runtime returned invalid protocol data."); return; }
+                Message?.Invoke(json.RootElement.Clone());
+            }
             catch (JsonException) { Failed?.Invoke("Runtime returned invalid protocol data."); }
+            catch (Exception error) { Failed?.Invoke("Runtime message handler failed: " + error.GetType().Name); }
         };
         process.ErrorDataReceived += (_, e) =>
         {

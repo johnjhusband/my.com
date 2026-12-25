@@ -14,7 +14,7 @@ internal static class UpdateSafety
 {
     private static string Updates(string root) => Path.Combine(root, "data", "updates");
 
-    /// <summary>True when the version appears in data\updates\blocked-versions.json; false if the file is missing or unreadable.</summary>
+    /// <summary>True when the version appears in data\updates\blocked-versions.json or the file cannot be read; false only if the file is missing.</summary>
     public static bool IsBlocked(string root, string version)
     {
         try
@@ -25,7 +25,8 @@ internal static class UpdateSafety
             return json.RootElement.TryGetProperty("versions", out var list) && list.ValueKind == JsonValueKind.Array &&
                 list.EnumerateArray().Any(v => v.TryGetProperty("version", out var name) && name.GetString() == version);
         }
-        catch (Exception e) when (e is IOException or JsonException) { return false; }
+        // An unreadable blocklist fails closed: a version that may have been blocked is not auto-installed.
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return true; }
     }
 
     /// <summary>Lists saved known-good copies (metadata file plus matching folder), newest first.</summary>
@@ -101,13 +102,14 @@ internal static class UpdateSafety
                 Directory.Delete(stage, true);
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { }
-        File.Delete(manifest);
+        try { File.Delete(manifest); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     // Starts Rollback-MyDot.ps1 outside the app; it waits for this process to exit, restores, and relaunches.
     public static void LaunchRollback(string root, string version)
     {
-        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+        var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true };
         foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", Path.Combine(root, "Rollback-MyDot.ps1"),
             "-Root", root, "-Version", version, "-TargetPid", Environment.ProcessId.ToString() }) info.ArgumentList.Add(argument);
         if (Process.Start(info) == null) throw new IOException("Unable to start the rollback script.");

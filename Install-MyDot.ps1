@@ -124,6 +124,12 @@ if (Test-Path $sdkExe) { Note 'SDK present' }
 else {
     $script = Join-Path $env:TEMP 'dotnet-install.ps1'
     Invoke-WebRequest -Uri 'https://dot.net/v1/dotnet-install.ps1' -OutFile $script -UseBasicParsing
+    # The script is Authenticode-signed by Microsoft; refuse to run it unless the signature is valid.
+    $signature = Get-AuthenticodeSignature -FilePath $script
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        Remove-Item $script -Force -ErrorAction SilentlyContinue
+        throw "dotnet-install.ps1 does not have a valid Microsoft signature (status: $($signature.Status))."
+    }
     & $script -Channel 10.0 -InstallDir (Join-Path $InstallRoot '.tools\dotnet') -NoPath
     if (-not (Test-Path $sdkExe)) { throw '.NET SDK install failed.' }
     Remove-Item $script -Force -ErrorAction SilentlyContinue

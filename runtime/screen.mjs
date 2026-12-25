@@ -3,9 +3,6 @@ import { validateAttachments, nativeAttachments } from "./inbox.mjs";
 
 // Backlog B2 tools. The app captures the screen and redacts it locally; this layer only receives the finished, redacted file
 // (inside data\inbox\screens) and hands it to the requesting engine session as an image. No unredacted capture exists on disk.
-/** Names of the supervisor screen tools. */
-export const SCREEN_TOOL_NAMES = ["screen_windows", "screen_look"];
-
 /** Prompt text explaining the screen tools and their local redaction to the supervisor. */
 export const SCREEN_PROMPT = `
 Seeing the screen: screen_windows lists visible windows (blocked ones are hidden); screen_look takes a screenshot of the whole screen (scope "screen") or one window (scope "window" with window = part of its title or its process name) and delivers it to you as an image in your next message (or to a worker when you pass task). The app checks every screenshot locally first and blacks out password fields, whole windows on the blocklist (they are still sent, as black) and known secret shapes (emails, card numbers, tokens, key prefixes, 'password:' values). If the returned note says the OCR check did not run, text secrets were not looked for. Black boxes are redactions, not bugs. Other private content that those checks cannot recognise is not redacted, so look only when it helps the task, and never try to read the unredacted pixels some other way.`;
@@ -39,7 +36,7 @@ export function createScreenTools({ root, appCall, sendToSupervisor, sendToWorke
       async ({ scope, window, task, note }) => {
         let worker = null;
         if (task) { try { worker = resolveWorker(task); } catch (error) { return fail("bad-task", error instanceof Error ? error.message : String(error)); } }
-        const r = await call("look", { scope, window });
+        const r = await call("look", { scope, window: typeof window === "string" ? window.slice(0, 200) : undefined });
         if (r.error) return r.error;
         let attachment;
         try {

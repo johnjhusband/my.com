@@ -18,7 +18,7 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 **F-04 Paste and attachments.** What: pasted images and files become inbox attachments the supervisor can see. Use: Ctrl+V into the message box. Test manual: paste a screenshot and ask what it shows. Automated: self-test `CheckClipboardImages`; `tests\core.test.mjs` (pasted attachments).
 
-**F-05 Copilot sign-in pin.** What: the runtime uses one named GitHub account's token for Copilot, with plain messages when it is missing; the token is never stored. Use: Settings > Copilot sign-in account; sign in with `gh auth login`. Test manual: set an unknown account and read the System message. Automated: `tests\copilot-auth.test.mjs`; self-test (sign-in settings).
+**F-05 Copilot sign-in pin.** What: when a GitHub login is set, the runtime uses that account's token for Copilot, with plain messages when it is missing; the token is never stored. No login is pinned by default (the signed-in account is used). Use: Settings > Copilot sign-in account; sign in with `gh auth login`. Test manual: set an unknown account and read the System message. Automated: `tests\copilot-auth.test.mjs`; self-test (sign-in settings).
 
 ## B. Workers
 
@@ -52,7 +52,7 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 **F-26 Whisper residency.** What: the speech model unloads after idle minutes (default 10) while audio is buffered; reloads on the next speech. Use: Listening settings. Test manual: leave idle, then speak. Automated: self-test `CheckMemoryResidency`, `CheckResidency`.
 
-**F-27 Encrypted listening log.** What: transcripts are sealed per record (AES-256-GCM, key protected by DPAPI), kept 365 days, deletable. Use: Listening settings, or ask the supervisor to read or delete a day. Test manual: delete today's log and confirm it is empty. Automated: self-test `CheckLog`; `tests\listening.test.mjs` (read chunking, untrusted wrapping).
+**F-27 Encrypted listening log.** What: transcripts are sealed per record (AES-256-GCM, key protected by DPAPI), kept 365 days, deletable. Use: Listening settings, or ask the supervisor to read a day or to delete logs (deleting always opens an app dialog the user must answer; the model cannot confirm it). Test manual: delete today's log and confirm it is empty. Automated: self-test `CheckLog`; `tests\listening.test.mjs` (read chunking, untrusted wrapping).
 
 ## D. Speech output
 

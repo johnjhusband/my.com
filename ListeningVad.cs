@@ -2,8 +2,8 @@
 
 namespace MyDot;
 
-/// <summary>A completed speech segment: 16 kHz mono samples and the number of 20 ms frames judged voiced.</summary>
-internal sealed record SpeechSegment(short[] Samples, int SpeechFrames)
+/// <summary>A completed speech segment: 16 kHz mono samples.</summary>
+internal sealed record SpeechSegment(short[] Samples)
 {
     /// <summary>Length of the segment audio.</summary>
     public TimeSpan Duration => TimeSpan.FromSeconds(Samples.Length / (double)EnergyVad.SampleRate);
@@ -37,8 +37,6 @@ internal sealed class EnergyVad
 
     /// <summary>True while a segment is open.</summary>
     public bool InSpeech => frames != null;
-    /// <summary>Current adaptive noise-floor estimate in dB (relative to full scale).</summary>
-    public double NoiseFloorDb => floorDb;
     /// <summary>Level in dB a frame must exceed to count as loud: the noise floor plus a margin, never below a fixed minimum.</summary>
     public double ThresholdDb => Math.Max(MinThresholdDb, floorDb + MarginDb);
 
@@ -122,7 +120,7 @@ internal sealed class EnergyVad
         {
             var samples = new short[kept * FrameSamples];
             for (var i = 0; i < kept; i++) Buffer.BlockCopy(list[i], 0, samples, i * FrameSamples * 2, FrameSamples * 2);
-            done.Add(new SpeechSegment(samples, voiced));
+            done.Add(new SpeechSegment(samples));
         }
         speechFrames = silence = 0; run = 0; preRoll.Clear(); recent.Clear();
     }

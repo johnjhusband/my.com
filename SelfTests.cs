@@ -150,7 +150,7 @@ internal static class SelfTests
         Expect(onlyLong.All(c => c.Length <= VoiceText.LaterChunkChars) && string.Join(" ", onlyLong).Replace(", ", " ").Replace(",", "").Split(' ', StringSplitOptions.RemoveEmptyEntries).Length == 400, "one huge sentence lost words");
         Expect(VoiceText.Clean("```\ncode only\n```") == "The code is on screen." && VoiceText.Clean("  ") == "", "code-only reply should say so briefly");
         Expect(VoiceText.Clean("Edited /usr/local/app.log today.").Contains("app dot log"), "unix path not shortened");
-        // The 13:09 reply John heard cut off: quoted, bold labels, bullets, a trailing paragraph.
+        // The 13:09 reply the user heard cut off: quoted, bold labels, bullets, a trailing paragraph.
         var real = VoiceText.Clean("> **COPILOT:** **Here is the plain version.**\n>\n> **What works now:**\n> - **Listening:** I'm listening and writing notes.\n> - **Greeting:** I say hello when I start up.\n>\n> **What's on its way:**\n> - **Better ears:** a worker is building a much better engine.\n>\n> **Not tested yet:** none of this has been tried with your real voice.");
         Expect(!real.Contains("COPILOT") && !real.Contains('>') && !real.Contains('*') && real.Contains("Greeting: I say hello") && real.Contains("Better ears: a worker") && real.EndsWith("real voice.") && !real.Contains("screen"), $"structured reply not spoken in full: {real}");
         var numbers = VoiceText.Clean("Release v0.14.2 is 50% done, build 9f3c2ab and id 94658550-1625-4a8d-b15b-f55636e233ee, see https://example.com/a.");
@@ -285,7 +285,7 @@ internal static class SelfTests
         if (live.KokoroVoices().Count > 0)
         {
             var wav = Path.Combine(Path.GetTempPath(), "myDot-selftest-kokoro.wav");
-            Task.Run(() => live.RenderKokoroAsync(live.KokoroVoices()[0], "Hello John, this is a test of the voice. Can you hear it?", 1.0, wav, CancellationToken.None)).GetAwaiter().GetResult();
+            Task.Run(() => live.RenderKokoroAsync(live.KokoroVoices()[0], "Hello, this is a test of the voice. Can you hear it?", 1.0, wav, CancellationToken.None)).GetAwaiter().GetResult();
             using (var reader = new NAudio.Wave.AudioFileReader(wav)) Expect(reader.TotalTime.TotalSeconds > 2, "Kokoro rendered too little audio");
             File.Delete(wav);
             // Silent render: before the fix "DNA" produced no audio at all.
@@ -328,8 +328,8 @@ internal static class SelfTests
 
     private static void CheckComposer(string root, List<string> tests)
     {
-        if (ComposerSettings.ForEnter(false, false, false) != EnterAction.Send || ComposerSettings.ForEnter(true, false, false) != EnterAction.Newline ||
-            ComposerSettings.ForEnter(false, true, false) != EnterAction.Newline)
+        if (ComposerSettings.ForEnter(false, false) != EnterAction.Send || ComposerSettings.ForEnter(true, false) != EnterAction.Newline ||
+            ComposerSettings.ForEnter(false, true) != EnterAction.Newline)
             throw new Exception("Enter key mapping is wrong.");
         if (ComposerSettings.CanSubmit("  \r\n", 0) || !ComposerSettings.CanSubmit("", 1) || !ComposerSettings.CanSubmit("hi", 0))
             throw new Exception("Empty-request rule is wrong.");

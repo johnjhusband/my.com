@@ -118,7 +118,7 @@ flowchart LR
 
 ### 5.4 Supervisor tool set (20 coordinator tools)
 
-Workers: `dispatch_worker`, `message_worker`, `resume_worker`, `keep_alive`, `close_topic`, `cancel_worker`, `task_status`, `set_worker_title`, `update_mydot`. Files: `read_file`, `list_directory`. Voice: `list_voices`, `set_voice`, `speak_sample`, `list_harnesses`. Listening: `listening_status`, `listening_read`, `listening_pause`, `listening_resume`, `listening_delete`. Registered separately: `screen_windows`, `screen_look` (screen), and the computer-control tools only when enabled.
+Workers: `dispatch_worker`, `message_worker`, `resume_worker`, `keep_alive`, `close_topic`, `cancel_worker`, `task_status`, `set_worker_title`, `update_mydot`. Files: `read_file`, `list_directory` (under `data\` only `inbox` and `workspaces` are readable). Voice: `list_voices`, `set_voice`, `speak_sample`, `list_harnesses`. Listening: `listening_status`, `listening_read`, `listening_pause`, `listening_resume`, `listening_delete`. Registered separately: `screen_windows`, `screen_look` (screen), and the computer-control tools only when enabled.
 
 ## 6. Runtime view
 

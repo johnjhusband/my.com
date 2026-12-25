@@ -4,8 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** GitHub login used when no valid pinned login is configured. */
-export const DEFAULT_PINNED_LOGIN = "jhusband_microsoft";
+/** Value used when no valid pinned login is configured: empty means authentication is not pinned. */
+export const DEFAULT_PINNED_LOGIN = "";
 const LOGIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 // Variables the Copilot CLI or gh would use to pick a credential on their own; the pinned token must win.
 const AMBIENT_TOKEN_VARIABLES = /^(GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|COPILOT_GITHUB_TOKEN)$/i;
@@ -20,7 +20,7 @@ export function authSettingsPath(data) { return join(data, "copilot-auth.json");
 /**
  * Reads the pinned GitHub login from the settings file.
  * @param {string} data Data directory.
- * @returns {string} The configured login, or DEFAULT_PINNED_LOGIN when the file is missing, unreadable or invalid.
+ * @returns {string} The configured login, or "" (not pinned) when the file is missing, unreadable or invalid.
  */
 export function loadPinnedLogin(data) {
   try {

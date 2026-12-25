@@ -1,5 +1,5 @@
 /* Compliance flagging: detects style-rule violations in supervisor replies and logs them (rule names only) to compliance.jsonl. */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Host-side check of supervisor replies against the standing rules in core.mjs. It only flags: the reply text is never
@@ -46,10 +46,3 @@ export function logCompliance(dataDir, id, violations, now = new Date()) {
     if (lines.length > 1000) writeFileSync(file, lines.slice(-500).join("\n") + "\n");
   } catch { /* logging must never disturb a reply */ }
 }
-
-/**
- * Whether a compliance log exists in the data directory.
- * @param {string} dataDir
- * @returns {boolean}
- */
-export const complianceFileExists = dataDir => existsSync(join(dataDir, "compliance.jsonl"));

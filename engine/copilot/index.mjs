@@ -89,13 +89,14 @@ export function createEngine({ root, data, home = homedir(), env = process.env, 
     if (/^(OPENAI_|ANTHROPIC_|COPILOT_PROVIDER|COPILOT_MODEL|COPILOT_CLI_PATH$)/i.test(name)) delete environment[name];
   // Copilot sign-in is pinned to one named account, independent of gh's active account. The token lives only in memory
   // and goes to the SDK/CLI child (and so to every worker session); it is never written to a file or log.
+  // An empty login means not pinned: the SDK uses the signed-in user and no identity check is made.
   const pinnedLogin = loadPinnedLogin(data);
-  const pinned = resolvePinnedToken(pinnedLogin);
+  const pinned = pinnedLogin ? resolvePinnedToken(pinnedLogin) : null;
   const client = new ClientClass({
     workingDirectory: root,
     baseDirectory: join(data, "copilot"),
-    gitHubToken: pinned.ok ? pinned.token : undefined,
-    useLoggedInUser: false,
+    gitHubToken: pinned?.ok ? pinned.token : undefined,
+    useLoggedInUser: !pinned,
     logLevel: "error", env: environment
   });
 
@@ -154,9 +155,13 @@ export function createEngine({ root, data, home = homedir(), env = process.env, 
       sessionEvents: (d, id) => sessionEvents(d, id)
     },
     async start() {
-      if (!pinned.ok) return authStatus(pinned);
+      if (pinned && !pinned.ok) return authStatus(pinned);
       await client.start();
       const auth = await client.getAuthStatus();
+      if (!pinned) {
+        const ok = auth?.isAuthenticated === true;
+        return { pinnedLogin: "", ok, code: ok ? "ok" : "copilot-rejected", message: ok ? "Copilot is using the signed-in GitHub account (no login pinned)." : "GitHub Copilot did not accept the current sign-in. Run gh auth login with a Copilot-enabled account." };
+      }
       return authStatus(checkIdentity(pinnedLogin, auth));
     },
     stop: () => client.stop(),

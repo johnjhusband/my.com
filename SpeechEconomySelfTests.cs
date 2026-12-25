@@ -155,7 +155,7 @@ internal static class SpeechEconomySelfTests
         for (var i = 0; i < 60; i++)
         {
             var live = i % 4;
-            samples.Add(new MemorySample(DateTimeOffset.Now, 300 + live * 160 + rng.Next(-5, 5), live, 0, live + 1, true));
+            samples.Add(new MemorySample(DateTimeOffset.Now, 300 + live * 160 + rng.Next(-5, 5), live, 0, live + 1));
         }
         var report = MemoryReport.Analyze(samples, 1, 2, 3);
         Expect(report.Buckets.Count == 4 && report.SlopeMbPerSession is { } slope && Math.Abs(slope - 160) < 5, "regression recovers the per-session cost");

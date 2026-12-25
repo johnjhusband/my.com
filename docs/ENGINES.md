@@ -22,8 +22,7 @@ With nothing selected the app behaves exactly like 0.15.7: Cortana on the Copilo
 ## Claude engine
 
 - Uses `@anthropic-ai/claude-agent-sdk` (own `engine/claude/package.json`, so the root install is unaffected) with `permissionMode: "default"` and a `canUseTool` callback that routes every permission to myDot's own prompt. Bypass modes are never used.
-- Sign-in is John's own Claude Code login. The harness never reads or stores tokens. It refuses to start when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or a cloud-provider switch is set, because those would override the subscription.
-- `node engine/claude/login-spike.mjs` reports login state (variable names only, no values; `--sdk` also makes one request and prints only the credential source).
+- Sign-in is the user's own Claude Code login. The harness never reads or stores tokens. It refuses to start when `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or a cloud-provider switch is set, because those would override the subscription.
 - Not exercised in the automated tests: the real SDK, a real login, the network. Tests use a scripted stand-in for the SDK.
 
 ## Running two editions
@@ -49,7 +48,7 @@ Code is in `runtime/control/` and is only loaded when `data/control-settings.jso
 - **Consent:** the user alone grants scopes (a site host or a named app, `read` or `act`, 15 minutes by default, 240 at most), in memory only. No model tool can grant. Kill switch: Ctrl+Alt+K or the KILL button drops every grant, closes the browser and discards in-flight results.
 - **Visible:** every action and refusal is shown live in the dialog and logged to `data/control/activity.jsonl`. Typed text is never logged, only its length.
 - **Limits:** no screen capture, no credential entry (password, one-time-code and card fields, and whole sign-in forms, are refused), and irreversible-looking actions (send, buy, delete, install...) need a fresh Yes in an app dialog whose default is No. Shells and password managers cannot be granted. Only the app speaks.
-- **Browser:** raw Chrome DevTools Protocol to a dedicated Edge started with a throw-away profile, a loopback-only random debug port and an allow-list of four methods (navigate, evaluate, enable, bring to front). Chosen over Playwright because it adds no dependency or browser download, never sees the user's own profile or cookies, and makes screenshots and cookies structurally unreachable. https only (http on loopback for tests). A navigation that leaves the granted host resets the page.
+- **Browser:** raw Chrome DevTools Protocol to a dedicated Edge started with a throw-away profile, a loopback-only random debug port and an allow-list of four methods (navigate, evaluate, enable, bring to front). Chosen over Playwright because it adds no dependency or browser download, never sees the user's own profile or cookies, and makes screenshots and cookies structurally unreachable. https only (http on loopback for tests). A navigation that leaves the granted host resets the page. The debug port is loopback-only but not secret (any local process can list its pages), so the allow-list guards against the model, not against other software on the same computer. A click or type is refused if the target element changed after the guard checks.
 - **Apps:** Windows UI Automation through `uia.ps1` (patterns only, one process's main window, password elements refused).
 - **Tests:** `tests/control.test.mjs` uses fakes plus a real Edge against a local test page (skipped if Edge is absent).
 

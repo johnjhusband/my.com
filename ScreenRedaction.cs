@@ -190,17 +190,6 @@ internal static class ImageRedactor
         foreach (var r in regions) g.FillRectangle(Brushes.Black, Rectangle.Intersect(r.Box, new Rectangle(0, 0, image.Width, image.Height)));
     }
 
-    /// <summary>Creates a black image (at least 320x80) with white text, used in place of content that must not be shown.</summary>
-    public static Bitmap Placeholder(int width, int height, string text)
-    {
-        var bmp = new Bitmap(Math.Max(width, 320), Math.Max(height, 80));
-        using var g = Graphics.FromImage(bmp);
-        g.Clear(Color.Black);
-        using var font = new Font("Segoe UI", 14, FontStyle.Bold);
-        g.DrawString(text, font, Brushes.White, new RectangleF(12, 12, bmp.Width - 24, bmp.Height - 24));
-        return bmp;
-    }
-
     /// <summary>Counts regions per category.</summary>
     public static Dictionary<string, int> Counts(IEnumerable<RedactionRegion> regions) =>
         regions.GroupBy(r => r.Category).ToDictionary(g => g.Key, g => g.Count());

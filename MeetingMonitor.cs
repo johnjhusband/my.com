@@ -98,7 +98,7 @@ internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
 
     public void Dispose() { cancel.Cancel(); thread.Join(3000); cancel.Dispose(); }
 
-    // One detection cycle. Public so `myDot.exe --meeting-probe` can print it.
+    // One detection cycle.
     public static MeetingSignal Probe(ref bool stickyOn)
     {
         var apps = ActiveCaptureApps();
@@ -158,9 +158,9 @@ internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
                 if (Apps.TryGetValue(process.ProcessName, out var app)) return app;
                 pid = ParentOf(process);
             }
-            catch { return null; }
-        }
-        return null;
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or NotSupportedException) { return null; }
+                    }
+                    return null;
     }
 
     private static int ParentOf(Process process)
@@ -173,7 +173,10 @@ internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
     internal static int ScanTeamsWindows(List<string> hits, out bool stopped, out string note)
     {
         stopped = false; note = "no Teams window was readable";
-        var pids = Process.GetProcesses().Where(p => Apps.TryGetValue(SafeName(p), out var a) && a == "Teams").Select(p => p.Id).ToHashSet();
+        var all = Process.GetProcesses();
+        HashSet<int> pids;
+        try { pids = all.Where(p => Apps.TryGetValue(SafeName(p), out var a) && a == "Teams").Select(p => p.Id).ToHashSet(); }
+        finally { foreach (var p in all) p.Dispose(); }
         var windows = new List<IntPtr>();
         EnumWindows((h, _) =>
         {
@@ -211,7 +214,7 @@ internal sealed class MeetingMonitor : IMeetingProbe, IDisposable
         return examined;
     }
 
-    private static string SafeName(Process p) { try { return p.ProcessName; } catch { return ""; } }
+    private static string SafeName(Process p) { try { return p.ProcessName; } catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { return ""; } }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BasicInformation { public IntPtr Exit, Peb, Affinity, Priority, Id, Parent; }

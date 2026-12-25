@@ -39,7 +39,7 @@ internal static class ProcessTree
                 if (!p.ProcessName.StartsWith(namePrefix, StringComparison.OrdinalIgnoreCase)) continue;
                 count++; ws += p.WorkingSet64 / 1048576.0; priv += p.PrivateMemorySize64 / 1048576.0;
             }
-            catch { }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or ArgumentException or NotSupportedException) { }
         }
         return (count, Math.Round(ws, 1), Math.Round(priv, 1));
     }

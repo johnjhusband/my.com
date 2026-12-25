@@ -7,7 +7,7 @@ namespace MyDot;
 /// <summary>A wake name found at the start of a segment; <c>Request</c> is the text after it and <c>End</c> is the index just past the name.</summary>
 internal sealed record WakeMatch(string Name, string Request, int End = 0);
 /// <summary>A wake name hit within a segment, with the request text and a short reason describing how it matched.</summary>
-internal sealed record WakeHit(string Name, string Request, string Reason);
+internal sealed record WakeHit(string Request, string Reason);
 
 // Wake-name recognition at the START of a transcribed segment (Match) or of any sentence/clause (MatchAll). Pure and self-tested.
 /// <summary>Stateless wake-name matcher. Non-default editions use exact names; the default edition uses a tolerant matcher for Whisper mis-hearings.</summary>
@@ -41,7 +41,7 @@ internal static class WakeWord
                 if (next.Length > 0 && Match(next, false) == null) { request = next; consumed = nextEnd; }
             }
             var spoken = text[start..end].Trim();
-            hits.Add(new WakeHit(match.Name, request, (start == 0 ? "segment-start:" : "sentence-start:") + spoken));
+            hits.Add(new WakeHit(request, (start == 0 ? "segment-start:" : "sentence-start:") + spoken));
         }
         return hits;
     }
@@ -184,14 +184,10 @@ internal static class WakeWord
     }
 }
 
-/// <summary>What a live segment means for the wake tracker: nothing, a request, or "armed" (wake name heard, request expected next).</summary>
-internal enum WakeKind { None, Request, Armed }
-/// <summary>Outcome of <see cref="WakeTracker.Process"/>: the kind and, for a request, its text.</summary>
-internal sealed record WakeDecision(WakeKind Kind, string Request = "");
 /// <summary>Outcome of <see cref="WakeTracker.ProcessSegment"/>: all requests in the segment, whether the tracker is now armed, and a match reason.</summary>
 internal sealed record WakeSegmentResult(List<WakeHit> Requests, bool Armed, string Reason);
 
-// Live-segment wake state. Only live transcription results are ever given to Process; logs are never replayed through it.
+// Live-segment wake state. Only live transcription results are ever given to ProcessSegment; logs are never replayed through it.
 /// <summary>Tracks wake state across live segments: armed state, de-duplication of repeats, and the follow-up conversation window. Thread-safe except where noted.</summary>
 internal sealed class WakeTracker
 {
@@ -201,9 +197,6 @@ internal sealed class WakeTracker
     public static readonly TimeSpan DedupeWindow = TimeSpan.FromSeconds(10);
     private DateTimeOffset? armedAt;
     private readonly List<(string[] Words, DateTimeOffset At)> recent = new();
-
-    /// <summary>True while armed (not synchronized).</summary>
-    public bool Armed => armedAt != null;
 
     private readonly object gate = new();
     private bool awaitingReply;
@@ -235,14 +228,6 @@ internal sealed class WakeTracker
     // Privacy, lock, pause, meeting and the setting going to 0 all end the conversation window.
     public void CancelFollowUp() { lock (gate) { awaitingReply = false; followUpUntil = null; } }
 
-    /// <summary>Single-request convenience over <see cref="ProcessSegment"/>: returns the first request, or Armed/None.</summary>
-    public WakeDecision Process(string text, DateTimeOffset now)
-    {
-        var result = ProcessSegment(text, now);
-        if (result.Requests.Count > 0) return new WakeDecision(WakeKind.Request, result.Requests[0].Request);
-        return new WakeDecision(result.Armed ? WakeKind.Armed : WakeKind.None);
-    }
-
     /// <summary>Evaluates one live transcribed segment. Any request found starts waiting for the reply to finish and closes the current follow-up window.</summary>
     public WakeSegmentResult ProcessSegment(string text, DateTimeOffset now)
     {
@@ -269,7 +254,7 @@ internal sealed class WakeTracker
                 var follow = hits.Count > 0 && hits[0].Reason.StartsWith("segment-start") ? hits[0].Request : text.Trim();
                 if (follow.Length > 0)
                 {
-                    if (!IsRepeat(follow, now)) requests.Add(new WakeHit("Cortana", follow, "armed-follow-up"));
+                    if (!IsRepeat(follow, now)) requests.Add(new WakeHit(follow, "armed-follow-up"));
                     return new WakeSegmentResult(requests, false, "armed-follow-up");
                 }
                 armedAt = now;
@@ -286,7 +271,7 @@ internal sealed class WakeTracker
             var plain = text.Trim();
             if (plain.Any(char.IsLetterOrDigit) && !IsRepeat(plain, now))
             {
-                requests.Add(new WakeHit("Cortana", plain, "follow-up-window"));
+                requests.Add(new WakeHit(plain, "follow-up-window"));
                 return new WakeSegmentResult(requests, false, "follow-up-window");
             }
         }

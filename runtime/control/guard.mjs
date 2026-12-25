@@ -22,7 +22,7 @@ export function isIrreversibleLabel(label) {
   return IRREVERSIBLE.test(String(label ?? ""));
 }
 
-const SENSITIVE_APPS = /^(keepass.*|1password|bitwarden|lastpass|dashlane|credential manager|regedit|cmd|powershell|pwsh|windowsterminal|wt|mmc|taskmgr)$/;
+const SENSITIVE_APPS = /^(keepass.*|1password|bitwarden|lastpass|dashlane|credential manager|regedit|reg|cmd|powershell|powershell_ise|pwsh|pwsh-preview|windowsterminal|wt|conhost|wsl|bash|python|pythonw|mshta|wscript|cscript|certutil|bitsadmin|mstsc|mmc|taskmgr)(\.exe)?$/;
 /** @param {string} name Program name. @returns {boolean} True for password managers, shells, registry editor and similar apps that must not be controlled. */
 export function isSensitiveApp(name) {
   return SENSITIVE_APPS.test(String(name ?? "").toLowerCase());

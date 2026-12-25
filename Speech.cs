@@ -166,16 +166,13 @@ internal sealed class LocalSpeech : IAsyncDisposable
     public bool Ready => activeProfile != null;
     /// <summary>The loaded profile, or null when nothing is loaded.</summary>
     public SpeechProfile? ActiveProfile => activeProfile;
-    // True when the model is not in memory but will be loaded on demand (after an idle unload, or deferred at startup).
+    // True when the model is not in memory but will be loaded on demand (after an idle unload).
     public bool CanReload => activeProfile == null && reloadProfile != null;
     /// <summary>UTC time of the last load or transcription; used for idle-unload decisions.</summary>
     public DateTime LastUsedUtc => new(Interlocked.Read(ref lastUsedTicks), DateTimeKind.Utc);
     public LocalSpeech(string root) { this.root = root; }
 
     private void Touch() => Interlocked.Exchange(ref lastUsedTicks, DateTime.UtcNow.Ticks);
-
-    // Remembers the profile to load later without loading it now (single-engine mode keeps Whisper out of memory until needed).
-    public void Defer(SpeechProfile profile) { if (activeProfile == null) reloadProfile = profile; }
 
     // Loads the remembered profile if the model is not in memory. Safe to call repeatedly and from several callers.
     public async Task EnsureLoadedAsync(Action<string> progress, CancellationToken token)
@@ -261,7 +258,7 @@ internal sealed class LocalSpeech : IAsyncDisposable
             activeProfile = profile; reloadProfile = null;
             progress($"{profile.Label} ready. Dictation mic closed.");
         }
-        catch { await UnloadAsync(); throw; }
+        catch { try { await UnloadAsync(); } catch (Exception) { /* keep the original load error */ } throw; }
         finally { gate.Release(); }
     }
 

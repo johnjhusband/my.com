@@ -6,8 +6,8 @@ namespace MyDot;
 /// <summary>Loads and saves the pinned GitHub login in data\copilot-auth.json.</summary>
 internal static class CopilotAuthSettings
 {
-    /// <summary>Login used when none is saved or the saved one is invalid.</summary>
-    internal const string DefaultLogin = "jhusband_microsoft";
+    /// <summary>Value returned when no valid login is saved: empty, meaning authentication is not pinned.</summary>
+    internal const string DefaultLogin = "";
     private static string PathFor(string root) => Path.Combine(root, "data", "copilot-auth.json");
 
     /// <summary>True for a plausible GitHub user name: up to 39 characters of letters, digits, '-' or '_', starting with a letter or digit.</summary>
@@ -15,7 +15,7 @@ internal static class CopilotAuthSettings
         !string.IsNullOrEmpty(login) && login.Length <= 39 && char.IsAsciiLetterOrDigit(login[0]) &&
         login.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    /// <summary>Returns the saved pinned login, or <see cref="DefaultLogin"/> when missing, unreadable or invalid.</summary>
+    /// <summary>Returns the saved pinned login, or <see cref="DefaultLogin"/> (empty, not pinned) when missing, unreadable or invalid.</summary>
     internal static string Load(string root)
     {
         try
@@ -24,7 +24,7 @@ internal static class CopilotAuthSettings
             var value = doc.RootElement.TryGetProperty("pinnedLogin", out var p) ? p.GetString()?.Trim() : null;
             return ValidLogin(value) ? value! : DefaultLogin;
         }
-        catch { return DefaultLogin; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return DefaultLogin; }
     }
 
     /// <summary>Saves the pinned login; throws ArgumentException if it is not valid.</summary>

@@ -29,7 +29,7 @@ internal static class EditionSelfTests
             var claude = Edition.Init(root, [], _ => null);
             if (claude.Mutex == legacy.Mutex || claude.PipePrefix == legacy.PipePrefix || claude.StartupRegistryValue == legacy.StartupRegistryValue)
                 throw new Exception("The Claude edition shares single-instance or startup identity with Cortana.");
-            if (claude.Connectors || claude.WakeNames.Length != 1 || claude.WakeNames[0] != "Claude" || !claude.StartListeningPrivate) throw new Exception("Claude edition values wrong.");
+            if (claude.WakeNames.Length != 1 || claude.WakeNames[0] != "Claude" || !claude.StartListeningPrivate) throw new Exception("Claude edition values wrong.");
             if (WakeWord.Match("Hey Claude, what time is it?")?.Request != "what time is it?") throw new Exception("Claude wake name not matched.");
             if (WakeWord.Match("Cortana, what time is it?") != null || WakeWord.Match("Claudette said hello") != null) throw new Exception("Claude edition matched another name.");
             if (VoiceGreeting.Text != "Hi, I'm Claude. Would you like me to take notes?") throw new Exception("Claude greeting wrong.");

@@ -61,7 +61,7 @@ internal static class SoftwareUpdate
     public static void Launch(string root, string manifest)
     {
         Validate(root, manifest);
-        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+        var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true };
         foreach (var argument in new[] { "-NoProfile", "-File", Path.Combine(root, "runtime", "apply-update.ps1"),
             "-Root", root, "-TargetPid", Environment.ProcessId.ToString() }) info.ArgumentList.Add(argument);
         if (Process.Start(info) == null) throw new IOException("Unable to start the update installer.");

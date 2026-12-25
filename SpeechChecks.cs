@@ -100,8 +100,8 @@ internal static class SpeechChecks
         finally
         {
             foreach (var path in temporary)
-                if (File.Exists(path)) File.Delete(path);
-            WriteReport();
+                try { if (File.Exists(path)) File.Delete(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            try { WriteReport(); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return success ? 0 : 1;
 

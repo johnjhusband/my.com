@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ConsentStore, normalizeTarget } from "../runtime/control/consent.mjs";
 import { isCredentialField, isIrreversibleLabel, parseWebUrl, isSensitiveApp } from "../runtime/control/guard.mjs";
-import { createController, loadControlSettings, CONTROL_TOOL_NAMES } from "../runtime/control/controller.mjs";
+import { createController, CONTROL_TOOL_NAMES } from "../runtime/control/controller.mjs";
 import { EdgeBrowser, ALLOWED_METHODS, findEdge } from "../runtime/control/cdp.mjs";
 import { coordinatorSpec, COORDINATOR_TOOLS } from "../runtime/core.mjs";
 
@@ -230,7 +230,6 @@ test("controller: an expired grant stops working and closes the browser", async 
 test("off by default: settings are disabled, the tool allowlist is unchanged, and extras must be declared", () => {
   const data = scratch();
   try {
-    assert.equal(loadControlSettings(data).enabled, false);
     assert.equal(COORDINATOR_TOOLS.length, 22);
     for (const name of CONTROL_TOOL_NAMES) assert.ok(!COORDINATOR_TOOLS.includes(name));
     const base = COORDINATOR_TOOLS.map(name => ({ name }));

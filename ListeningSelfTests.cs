@@ -65,7 +65,7 @@ internal static class ListeningSelfTests
     private sealed class FakeKeyword(bool result) : IKeywordDetector { public bool Detect(float[] samples) => result; public void Dispose() { } }
     private sealed class FakeGate(bool result) : ISpeechGate { public bool HasSpeech(float[] samples) => result; public void Dispose() { } }
 
-    private static SpeechSegment Seg(double seconds = 2) => new(new short[(int)(seconds * 16000)], 50);
+    private static SpeechSegment Seg(double seconds = 2) => new(new short[(int)(seconds * 16000)]);
 
     // 2026-12-23 12:56: a request split across several VAD segments must be joined; synthetic strings only, no audio.
     private static void CheckRequestCollection(List<string> tests)
@@ -278,14 +278,14 @@ internal static class ListeningSelfTests
         }
         var tracker = new WakeTracker();
         var t0 = new DateTimeOffset(2025, 1, 1, 9, 0, 0, TimeSpan.Zero);
-        Expect(tracker.Process("Cortana", t0).Kind == WakeKind.Armed, "A bare wake name must arm the tracker.");
-        var follow = tracker.Process("summarize what I did today", t0.AddSeconds(6));
-        Expect(follow is { Kind: WakeKind.Request, Request: "summarize what I did today" }, "The next segment within 8 s is the request.");
-        Expect(tracker.Process("and another thing", t0.AddSeconds(7)).Kind == WakeKind.None, "The window is consumed after one segment.");
-        tracker.Process("Cortana", t0);
-        Expect(tracker.Process("too late", t0.AddSeconds(9)).Kind == WakeKind.None, "The wake window expires after ~8 s.");
-        tracker.Process("myDot", t0); tracker.Reset();
-        Expect(tracker.Process("not armed any more", t0.AddSeconds(1)).Kind == WakeKind.None, "Reset clears an armed wake.");
+        Expect(tracker.ProcessSegment("Cortana", t0) is { Armed: true, Requests.Count: 0 }, "A bare wake name must arm the tracker.");
+        var follow = tracker.ProcessSegment("summarize what I did today", t0.AddSeconds(6));
+        Expect(follow is { Requests: [{ Request: "summarize what I did today" }] }, "The next segment within 8 s is the request.");
+        Expect(tracker.ProcessSegment("and another thing", t0.AddSeconds(7)) is { Armed: false, Requests.Count: 0 }, "The window is consumed after one segment.");
+        tracker.ProcessSegment("Cortana", t0);
+        Expect(tracker.ProcessSegment("too late", t0.AddSeconds(9)) is { Armed: false, Requests.Count: 0 }, "The wake window expires after ~8 s.");
+        tracker.ProcessSegment("myDot", t0); tracker.Reset();
+        Expect(tracker.ProcessSegment("not armed any more", t0.AddSeconds(1)) is { Armed: false, Requests.Count: 0 }, "Reset clears an armed wake.");
 
         // Sentence/clause-level wake detection and in-segment dedupe.
         foreach (var (spoken, expected) in new[]

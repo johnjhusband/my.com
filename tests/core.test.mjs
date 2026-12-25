@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { supervisorPrompt, Ledger, Decisions, coordinatorSpec, COORDINATOR_TOOLS, enqueue, startupPrompt, startupContractPath, normalizeTitle, validateTitle, ContractProgress, taskListing, taskDetail } from "../runtime/core.mjs";
+import { supervisorPrompt, Ledger, Decisions, coordinatorSpec, COORDINATOR_TOOLS, enqueue, startupPrompt, normalizeTitle, validateTitle, ContractProgress, taskListing, taskDetail } from "../runtime/core.mjs";
 import { validateAttachments, describeAttachments, nativeAttachments, isInboxRead, INBOX_LIMITS, sniffImageMime } from "../runtime/inbox.mjs";
 import { isProjectSourceRead } from "../runtime/profile.mjs";
 import { selectMicrosoftServers } from "../engine/copilot/connectors.mjs";
@@ -27,7 +27,7 @@ test("supervisor prompt names Cortana and keeps myDot", () => {
   const p = supervisorPrompt("", root);
   assert.match(p, /Cortana/);
   assert.match(p, /answer to both/);
-  assert.match(p, /STANDING RULE - NEVER TELL JOHN WHAT TO DO/);
+  assert.match(p, /STANDING RULE - NEVER TELL THE USER WHAT TO DO/);
   assert.match(p, /never end a reply with an offer or a request for him to act/);
   assert.match(p, /no apology, no praise, never say "you are right"/);
   assert.match(p, /myDot/);
@@ -228,6 +228,11 @@ test("supervisor file tools are read-only, scoped to home, capped and block secr
   writeFileSync(join(home, "bin.dat"), Buffer.from([1, 0, 2]));
   writeFileSync(join(home, ".ssh", "id_rsa"), "secret");
   writeFileSync(join(home, "myDot", "data", "copilot", "token.json"), "secret");
+  mkdirSync(join(home, "myDot", "data", "workspaces"), { recursive: true });
+  writeFileSync(join(home, "myDot", "data", "conversation.json"), "private");
+  writeFileSync(join(home, "myDot", "data", "workspaces", "ok.txt"), "fine");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "notes.md"), "private");
   for (let i = 0; i < LIST_LIMIT + 5; i++) writeFileSync(join(home, "many", `f${i}.txt`), "");
   const appRoot = join(home, "myDot");
   assert.equal(readTextFile("note.txt", home, appRoot).content, "hello");
@@ -238,6 +243,9 @@ test("supervisor file tools are read-only, scoped to home, capped and block secr
   assert.equal(readTextFile("missing.txt", home, appRoot).error.code, "not-found");
   assert.equal(readTextFile(".ssh\\id_rsa", home, appRoot).error.code, "blocked");
   assert.equal(readTextFile("myDot\\data\\copilot\\token.json", home, appRoot).error.code, "blocked");
+  assert.equal(readTextFile("myDot\\data\\conversation.json", home, appRoot).error.code, "blocked");
+  assert.equal(readTextFile(".claude\\notes.md", home, appRoot).error.code, "blocked");
+  assert.equal(readTextFile("myDot\\data\\workspaces\\ok.txt", home, appRoot).content, "fine");
   assert.equal(readTextFile("..\\outside.txt", home, appRoot).error.code, "out-of-scope");
   assert.equal(readTextFile(root, home, appRoot).error.code, "out-of-scope");
   assert.equal(listDirectory(".ssh", home, appRoot).error.code, "blocked");
@@ -318,8 +326,7 @@ test("supervisor may read instruction folders under .copilot and .scout but not 
 });
 
 test("startup contract prompt requires the supervisor's own read_file without overriding role limits", () => {
-  const path = startupContractPath("C:\\Users\\x");
-  assert.equal(path, join("C:\\Users\\x", ".copilot", "instructions", "wiki-first.instructions.md"));
+  const path = join("C:\\Users\\x", ".copilot", "instructions", "wiki-first.instructions.md");
   const prompt = startupPrompt(path);
   assert.match(prompt, /FIRST action/);
   assert.match(prompt, /read_file/);
@@ -476,7 +483,7 @@ test("task_status listing is compact and filterable; detail is capped and paged"
   assert.equal(taskDetail(big, { recent: [] }, { resultOffset: 49000 }).resultNextOffset, null);
 });
 
-test("old tasks are migrated to human titles once and finished tasks are clearable", () => {
+test("old task titles are normalized, human titles are kept and finished tasks are clearable", () => {
   assert.equal(normalizeTitle("Title: Audit quota tracker"), "Audit quota tracker");
   assert.equal(normalizeTitle("**Title:** Audit quota tracker"), "Audit quota tracker");
   assert.equal(normalizeTitle("Title-case converter"), "Title-case converter");
@@ -485,19 +492,18 @@ test("old tasks are migrated to human titles once and finished tasks are clearab
   mkdirSync(directory, { recursive: true });
   const mk = (id, title, state, objective) => ({ id, title, state, objective, harness: "copilot-cli", connectors: [], created: "2026-01-01", updated: "2026-01-01", result: "", log: "", workspace: join(directory, id) });
   writeFileSync(join(directory, "tasks.json"), JSON.stringify([
-    mk("130bd783-aaaa", "Read C:\\x first", "result-ready", "Read C:\\x first. Extra."),
-    mk("ffb0932a-bbbb", "", "cancelled", "Check the billing export"),
+    mk("aaaa1111", "Read C:\\x first", "result-ready", "Read C:\\x first. Extra."),
+    mk("bbbb2222", "", "cancelled", "Check the billing export"),
     mk("c", "Good name", "failed", "x"),
-    { ...mk("27d09d32-cccc", "My own rename", "result-ready", "y"), titleSource: "human" }
+    { ...mk("cccc3333", "My own rename", "result-ready", "y"), titleSource: "human" }
   ]));
   const ledger = new Ledger(directory);
-  assert.equal(ledger.get("130bd783-aaaa").title, "Mic cutoff diagnosis, blocked (try 1)");
-  assert.equal(ledger.get("ffb0932a-bbbb").title, "Add rule 36 to wiki-first file");
+  assert.equal(ledger.get("aaaa1111").title, "Read C:\\x first");
+  assert.equal(typeof ledger.get("bbbb2222").title, "string");
   assert.equal(ledger.get("c").title, "Good name");
-  assert.equal(ledger.get("27d09d32-cccc").title, "My own rename");
-  assert.equal(new Ledger(directory).get("130bd783-aaaa").titleSource, "human");
-  ledger.update("27d09d32-cccc", { state: "running" });
-  assert.deepEqual(ledger.clearFinished().sort(), ["130bd783-aaaa", "c", "ffb0932a-bbbb"]);
-  assert.deepEqual(new Ledger(directory).tasks.map(t => t.id), ["27d09d32-cccc"]);
+  assert.equal(ledger.get("cccc3333").title, "My own rename");
+  ledger.update("cccc3333", { state: "running" });
+  assert.deepEqual(ledger.clearFinished().sort(), ["aaaa1111", "bbbb2222", "c"]);
+  assert.deepEqual(new Ledger(directory).tasks.map(t => t.id), ["cccc3333"]);
   assert.match(coordinatorConfig(COORDINATOR_TOOLS.map(name => ({ name })), "", () => false, root).systemMessage.content, /NEVER dispatch a worker merely to look at/);
 });

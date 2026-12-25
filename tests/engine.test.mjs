@@ -33,11 +33,11 @@ test("Cortana edition values equal the 0.15.7 literals and are the default", () 
   assert.ok(listEditions(repo).some(e => e.edition === "cortana"));
 });
 
-// Pinned text: the 0.15.7 prompt minus the removed online-voice clause (online voices no longer exist).
+// Pinned text: the 0.15.7 prompt minus the removed online-voice clause (online voices no longer exist), with the owner's first name replaced by "the user" (length and hash recomputed).
 test("the Cortana supervisor prompt matches the pinned text", () => {
   const text = supervisorPrompt("PROJECT-TEXT", "R:\\root", undefined, "H:\\home");
-  assert.equal(text.length, 14828);
-  assert.equal(createHash("sha256").update(text).digest("hex"), "7f26982d062c93aec401fe4843136f168a05b6febbe0da608adacbe4fffdb9d3");
+  assert.equal(text.length, 14844);
+  assert.equal(createHash("sha256").update(text).digest("hex"), "d93e60400d0919e6c101a4234a1c5709098ed51fbc9818c2a81aa08eb011715d");
 });
 
 test("worker notes keep the 0.15.7 provider rules for Copilot", () => {
@@ -83,7 +83,8 @@ test("copilot adapter locks the supervisor down, normalizes events and permissio
   try {
     const engine = assertEngine(createCopilot({ root: repo, data, home: data, env: { OPENAI_API_KEY: "x", GH_TOKEN: "y", PATH: process.env.PATH }, ClientClass: Client }));
     const options = captured[0].constructed;
-    assert.equal(options.useLoggedInUser, false);
+    assert.equal(options.useLoggedInUser, true, "no login pinned: the signed-in user is used");
+    assert.equal(options.gitHubToken, undefined);
     assert.equal(options.env.OPENAI_API_KEY, undefined);
     assert.equal(options.env.GH_TOKEN, undefined);
     const handler = () => ({});

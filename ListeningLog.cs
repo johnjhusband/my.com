@@ -38,6 +38,9 @@ internal sealed class ListeningLog
         lock (gate) return LoadKey();
     }
 
+    /// <summary>Set when the protected key could not be read and was replaced, which makes older logs unreadable; null otherwise.</summary>
+    public string? KeyWarning { get; private set; }
+
     private byte[] LoadKey()
     {
         if (key != null) return key;
@@ -45,9 +48,17 @@ internal sealed class ListeningLog
         {
             if (File.Exists(KeyPath)) return key = ProtectedData.Unprotect(File.ReadAllBytes(KeyPath), "myDot listening"u8.ToArray(), DataProtectionScope.CurrentUser);
         }
-        catch (CryptographicException) { /* key unreadable: a new key makes older logs unreadable, never silently mixes them */ }
+        catch (CryptographicException)
+        {
+            // A new key makes older logs unreadable; keep the old key file aside and say so, never silently mix them.
+            try { File.Move(KeyPath, KeyPath + ".unreadable-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture), true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* overwritten below */ }
+            KeyWarning = "The listening key was unreadable; a new key was created and older logs cannot be decrypted.";
+        }
         var fresh = RandomNumberGenerator.GetBytes(32);
-        File.WriteAllBytes(KeyPath, ProtectedData.Protect(fresh, "myDot listening"u8.ToArray(), DataProtectionScope.CurrentUser));
+        var temporary = KeyPath + ".tmp";
+        File.WriteAllBytes(temporary, ProtectedData.Protect(fresh, "myDot listening"u8.ToArray(), DataProtectionScope.CurrentUser));
+        File.Move(temporary, KeyPath, true);
         return key = fresh;
     }
 
@@ -64,7 +75,12 @@ internal sealed class ListeningLog
         var line = string.Join('\t', when.ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz", CultureInfo.InvariantCulture), Sanitize(source), Sanitize(context), Sanitize(text));
         var day = DateOnly.FromDateTime(when.LocalDateTime);
         var plain = Encoding.UTF8.GetBytes(line);
-        if (plain.Length + NonceSize + TagSize > MaxRecord) plain = plain[..(MaxRecord - NonceSize - TagSize - 8)];
+        if (plain.Length + NonceSize + TagSize > MaxRecord)
+        {
+            var cut = MaxRecord - NonceSize - TagSize - 8;
+            while (cut > 0 && (plain[cut] & 0xC0) == 0x80) cut--;
+            plain = plain[..cut];
+        }
         lock (gate)
         {
             var path = PathFor(day);
@@ -122,7 +138,7 @@ internal sealed class ListeningLog
         while (at + 4 <= all.Length)
         {
             var length = BitConverter.ToInt32(all, at);
-            if (length < NonceSize + TagSize || length > MaxRecord || at + 4 + length > all.Length) yield break;
+            if (length < NonceSize + TagSize || length > MaxRecord || at + 4 + length > all.Length) { yield return (null, true); yield break; }
             var nonce = all.AsSpan(at + 4, NonceSize);
             var tag = all.AsSpan(at + 4 + NonceSize, TagSize);
             var cipher = all.AsSpan(at + 4 + NonceSize + TagSize, length - NonceSize - TagSize);

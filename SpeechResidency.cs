@@ -6,8 +6,8 @@ namespace MyDot;
 // dictation buffer) and transcribed afterwards. Pure policy so it is testable without models or a microphone.
 internal static class WhisperResidency
 {
-    /// <summary>Default idle period in minutes before an unneeded model is unloaded, and the maximum allowed setting; 0 means never unload.</summary>
-    public const int DefaultIdleMinutes = 10, MaxIdleMinutes = 240;
+    /// <summary>Maximum allowed idle period in minutes; 0 means never unload.</summary>
+    public const int MaxIdleMinutes = 240;
 
     // Listening (and dictation inside it) needs Whisper; Private, Paused, Meeting, No mic, Off and needs-consent do not.
     public static bool Wanted(ListenState state) => state is ListenState.Listening or ListenState.Dictating;

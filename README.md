@@ -21,7 +21,7 @@ myDot is a Windows desktop voice and text supervisor. Its default persona is **C
 .\Install-MyDot.ps1            # -DryRun shows the plan; -SkipModels, -WithKeywordSpotter, -NoStartup, -GitHubLogin <name>, -InstallRoot <folder>
 ```
 
-It installs the .NET Desktop Runtime, Node.js, Git and GitHub CLI (winget), checks Edge, clones the repository, installs a private .NET SDK, runs `npm install`, builds the app, downloads the voice and speech models, installs the Windows OCR language pack (one UAC prompt), and creates the Start Menu shortcut and startup entry. You still sign in yourself (`gh auth login`) and set up your own Copilot MCP servers and skills. Not installed: Edge online voices, Chatterbox, the Claude edition (`scripts\Setup-Edition.ps1`). Written but not yet verified on a clean machine.
+It installs the .NET Desktop Runtime, Node.js, Git and GitHub CLI (winget), checks Edge, clones the repository, installs a private .NET SDK, runs `npm install`, builds the app, downloads the voice and speech models, installs the Windows OCR language pack (one UAC prompt), and creates the Start Menu shortcut and startup entry. You still sign in yourself (`gh auth login`) and set up your own Copilot MCP servers and skills. Not installed: the Claude edition (`scripts\Setup-Edition.ps1`). Written but not yet verified on a clean machine.
 ## Build
 
 For developers who already have the tools. Requires the .NET SDK (Windows) and Node.js.

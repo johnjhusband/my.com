@@ -68,12 +68,12 @@ internal static class TelemetrySelfTests
                 throw new Exception("Retention left: " + string.Join(",", left));
             tests.Add("Telemetry: synthetic UI hang is detected with duration and breadcrumb cause, slow-op and sample records are written (counts and sizes only), retention prunes by age and size.");
 
-            if (CopilotAuthSettings.Load(testRoot) != "jhusband_microsoft") throw new Exception("Pinned login default changed.");
+            if (CopilotAuthSettings.Load(testRoot) != CopilotAuthSettings.DefaultLogin || CopilotAuthSettings.DefaultLogin.Length != 0) throw new Exception("Pinned login must default to not pinned (empty).");
             CopilotAuthSettings.Save(testRoot, "example-user_1");
             if (CopilotAuthSettings.Load(testRoot) != "example-user_1") throw new Exception("Pinned login did not persist.");
             if (CopilotAuthSettings.ValidLogin("bad name") || CopilotAuthSettings.ValidLogin("-x") || CopilotAuthSettings.ValidLogin("")) throw new Exception("Invalid login accepted.");
             File.Delete(Path.Combine(testRoot, "data", "copilot-auth.json"));
-            tests.Add("Copilot auth pinning: pinned login defaults to jhusband_microsoft, persists, rejects invalid names (synthetic accounts only).");
+            tests.Add("Copilot auth pinning: pinned login defaults to empty (not pinned), persists, rejects invalid names (synthetic accounts only).");
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

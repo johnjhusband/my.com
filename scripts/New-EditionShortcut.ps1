@@ -1,5 +1,5 @@
 <#
-Creates the Start Menu shortcut for an edition folder. Written for John to run once; it is never run by the build or by tests.
+Creates the Start Menu shortcut for an edition folder. Written to be run once by the user; it is never run by the build or by tests.
 The name and the --edition argument come from the edition manifest, so Cortana's shortcut is untouched.
 
   .\scripts\New-EditionShortcut.ps1 -Root D:\myDot-Claude            # creates "myDot (Claude).lnk"

@@ -40,8 +40,6 @@ internal sealed class ListeningSettings
 
     // Opt-in wake-word phase 2: sherpa-onnx keyword spotter and Silero VAD vote alongside the text matcher. Default OFF.
     public bool KeywordSpotter { get; set; }
-    public string KeywordModelFolder { get; set; } = "";  // empty = data\speech\kws\<default model>
-    public string VadModelPath { get; set; } = "";        // empty = data\speech\kws\silero_vad.onnx
 
     // A wake request stays open while follow-on speech arrives with gaps shorter than this; 0 submits at once.
     public double RequestEndSeconds { get; set; } = 2.5;
@@ -58,7 +56,7 @@ internal sealed class ListeningSettings
         {
             if (File.Exists(path)) return JsonSerializer.Deserialize<ListeningSettings>(File.ReadAllText(path)) ?? new();
         }
-        catch { /* unreadable settings fall back to defaults */ }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { /* unreadable settings fall back to defaults */ }
         return new();
     }
 

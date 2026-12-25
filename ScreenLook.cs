@@ -166,9 +166,6 @@ internal sealed record ScreenLookResult(string Path, string Name, int Width, int
 /// <summary>Captures a window or all screens, redacts secrets locally and saves the result under data\inbox\screens.</summary>
 internal static class ScreenLook
 {
-    // Later (backlog B3) a local model detector is added here; nothing else changes.
-    public static readonly List<IRegionDetector> ExtraDetectors = new();
-
     private const long MaxBytes = 4_500_000;
     private const int MaxEdge = 2560;
 
@@ -245,10 +242,10 @@ internal static class ScreenLook
             List<OcrLine> lines; string? ocrNote = null;
             try { lines = ocr(bmp); }
             catch (Exception e) { lines = []; ocrNote = "The OCR text check did NOT run (" + e.Message + ") so text secrets such as emails, card numbers and tokens were not looked for; password fields and blocked windows were still blacked out."; }
-            foreach (var d in new IRegionDetector[] { new PatternDetector() }.Concat(ExtraDetectors).Concat(detectors ?? []))
+            foreach (var d in new IRegionDetector[] { new PatternDetector() }.Concat(detectors ?? []))
                 regions.AddRange(d.Detect(bmp, lines));
             ImageRedactor.Paint(bmp, regions);
-            return Save(root, bmp, kind, target, ImageRedactor.Counts(regions), blocked, ["patterns", .. ExtraDetectors.Select(d => d.Name)], ocrNote);
+            return Save(root, bmp, kind, target, ImageRedactor.Counts(regions), blocked, ["patterns"], ocrNote);
         }
     }
 

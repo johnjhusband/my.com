@@ -8,13 +8,11 @@ namespace MyDot;
 // folder with its own data, so the edition decides names, wake words, single-instance identity and the startup registry value.
 // The values below are the legacy 0.15.7 literals; the default edition is exactly the 0.15.7 app and is used whenever nothing
 // else is selected. Selection order: --edition, MYDOT_EDITION, <root>\data\edition.txt, then "cortana".
-/// <summary>Identity and settings of one edition: assistant and spoken names, wake names, single-instance mutex and pipe prefix, startup and Start menu names, and worker limits.</summary>
-/// <param name="Connectors">False only when the edition file explicitly sets connectors to false.</param>
-/// <param name="MaxWorkers">Worker limit for the edition.</param>
+/// <summary>Identity and settings of one edition: assistant and spoken names, wake names, single-instance mutex and pipe prefix, and the startup registry value.</summary>
 /// <param name="StartListeningPrivate">Whether listening starts in private mode.</param>
 internal sealed record EditionInfo(
     string Id, string Engine, string AssistantName, string SpokenName, string[] WakeNames, string VocabularyPrompt,
-    string Mutex, string PipePrefix, string StartupRegistryValue, string StartMenuName, bool Connectors, int MaxWorkers,
+    string Mutex, string PipePrefix, string StartupRegistryValue,
     bool StartListeningPrivate)
 {
     /// <summary>True for the default (Cortana) edition.</summary>
@@ -24,7 +22,7 @@ internal sealed record EditionInfo(
     /// <summary>The default edition's built-in values, also used for any field an edition file omits.</summary>
     public static readonly EditionInfo Legacy = new(
         "cortana", "copilot", "Cortana", "Court Anna", ["Cortana", "Court Anna", "myDot"],
-        "Court Anna, what time is it? Hey Cortana. myDot.", @"Local\myDot.Resident", "myDot.Show", "myDot", "myDot", true, 4, false);
+        "Court Anna, what time is it? Hey Cortana. myDot.", @"Local\myDot.Resident", "myDot.Show", "myDot", false);
 }
 
 /// <summary>Holds the process-wide <see cref="EditionInfo"/> and resolves which edition to use.</summary>
@@ -45,7 +43,7 @@ internal static class Edition
         var id = index >= 0 && index + 1 < args.Length ? args[index + 1] : env("MYDOT_EDITION");
         if (string.IsNullOrWhiteSpace(id))
         {
-            try { id = File.ReadAllText(Path.Combine(root, "data", "edition.txt")); } catch { id = null; }
+            try { id = File.ReadAllText(Path.Combine(root, "data", "edition.txt")); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { id = null; }
         }
         id = id?.Trim().ToLowerInvariant();
         return !string.IsNullOrEmpty(id) && System.Text.RegularExpressions.Regex.IsMatch(id, "^[a-z][a-z0-9-]{0,30}$") ? id : DefaultId;
@@ -63,7 +61,7 @@ internal static class Edition
     {
         var folder = Path.Combine(root, "engine");
         if (Directory.Exists(folder))
-            foreach (var file in Directory.GetFiles(folder, "edition.json", SearchOption.AllDirectories))
+            foreach (var file in Directory.GetDirectories(folder).Select(d => Path.Combine(d, "edition.json")).Where(File.Exists))
             {
                 try
                 {
@@ -72,18 +70,21 @@ internal static class Edition
                     if (Str(e, "edition") != id) continue;
                     var wake = e.TryGetProperty("wake", out var w) ? w : default;
                     var names = wake.ValueKind == JsonValueKind.Object && wake.TryGetProperty("names", out var n) && n.ValueKind == JsonValueKind.Array
-                        ? n.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToArray() : EditionInfo.Legacy.WakeNames;
+                        ? n.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : "").Where(x => x.Length > 0).ToArray() : EditionInfo.Legacy.WakeNames;
                     var single = e.TryGetProperty("singleInstance", out var s) ? s : default;
                     var legacy = EditionInfo.Legacy;
                     var assistant = Str(e, "assistantName") ?? legacy.AssistantName;
+                    var mutex = (single.ValueKind == JsonValueKind.Object ? Str(single, "mutex") : null) ?? legacy.Mutex;
+                    var pipe = (single.ValueKind == JsonValueKind.Object ? Str(single, "pipePrefix") : null) ?? legacy.PipePrefix;
+                    var registry = Str(e, "startupRegistryValue") ?? legacy.StartupRegistryValue;
+                    // These values become a kernel object name, a pipe name and a registry value name: refuse anything else.
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(mutex, @"^Local\\[A-Za-z0-9._-]{1,60}$") ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(pipe, "^[A-Za-z0-9._-]{1,60}$") ||
+                        !System.Text.RegularExpressions.Regex.IsMatch(registry, "^[A-Za-z0-9._ -]{1,60}$")) continue;
                     return new EditionInfo(
                         id, Str(e, "engine") ?? legacy.Engine, assistant, Str(e, "spokenName") ?? assistant, names,
                         (wake.ValueKind == JsonValueKind.Object ? Str(wake, "vocabularyPrompt") : null) ?? legacy.VocabularyPrompt,
-                        (single.ValueKind == JsonValueKind.Object ? Str(single, "mutex") : null) ?? legacy.Mutex,
-                        (single.ValueKind == JsonValueKind.Object ? Str(single, "pipePrefix") : null) ?? legacy.PipePrefix,
-                        Str(e, "startupRegistryValue") ?? legacy.StartupRegistryValue, Str(e, "startMenuName") ?? legacy.StartMenuName,
-                        !e.TryGetProperty("connectors", out var c) || c.ValueKind != JsonValueKind.False,
-                        e.TryGetProperty("maxWorkers", out var m) && m.TryGetInt32(out var mw) ? mw : legacy.MaxWorkers,
+                        mutex, pipe, registry,
                         e.TryGetProperty("startListeningPrivate", out var p) && p.ValueKind == JsonValueKind.True);
                 }
                 catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { /* unreadable edition file: skipped */ }

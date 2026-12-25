@@ -5,12 +5,12 @@ using System.Text.Json;
 
 namespace MyDot;
 
-/// <summary>One telemetry sample: time, copilot-runtime memory in MB, live and warm worker counts, runtime process count and whether Whisper was loaded.</summary>
-internal sealed record MemorySample(DateTimeOffset At, double CopilotMb, int LiveWorkers, int WarmWorkers, int RuntimeCount, bool WhisperLoaded);
+/// <summary>One telemetry sample: time, copilot-runtime memory in MB, live and warm worker counts and runtime process count.</summary>
+internal sealed record MemorySample(DateTimeOffset At, double CopilotMb, int LiveWorkers, int WarmWorkers, int RuntimeCount);
 /// <summary>Memory statistics (MB) for all samples that had the same live-session count.</summary>
 internal sealed record MemoryBucket(int LiveSessions, int Samples, double MeanMb, double MinMb, double MaxMb);
 /// <summary>Report output: buckets plus a least-squares fit (MB per session, baseline MB, correlation) when computable, and Whisper load/unload event counts.</summary>
-internal sealed record MemoryReportResult(int Samples, int Days, List<MemoryBucket> Buckets, double? SlopeMbPerSession, double? InterceptMb, double? Correlation, double? WhisperUnloadedMeanAppMb, int UnloadEvents, int LoadEvents);
+internal sealed record MemoryReportResult(int Samples, int Days, List<MemoryBucket> Buckets, double? SlopeMbPerSession, double? InterceptMb, double? Correlation, int UnloadEvents, int LoadEvents);
 
 // Reads data\telemetry\*.jsonl (numbers only) and estimates how much copilot-runtime memory each live worker session costs.
 // A least-squares fit of copilotRuntimeMB against liveWorkers gives MB per additional session; buckets show the raw averages.
@@ -33,7 +33,7 @@ internal static class MemoryReport
                     var e = doc.RootElement;
                     if (Str(e, "kind") != "sample" || !e.TryGetProperty("copilotRuntimeMB", out var mb) || mb.ValueKind != JsonValueKind.Number) continue;
                     if (!DateTimeOffset.TryParse(Str(e, "t"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var at)) continue;
-                    samples.Add(new MemorySample(at, mb.GetDouble(), Int(e, "liveWorkers"), Int(e, "warmWorkers"), Int(e, "copilotRuntimeCount"), e.TryGetProperty("whisperLoaded", out var w) && w.ValueKind == JsonValueKind.True));
+                    samples.Add(new MemorySample(at, mb.GetDouble(), Int(e, "liveWorkers"), Int(e, "warmWorkers"), Int(e, "copilotRuntimeCount")));
                 }
                 catch (JsonException) { }
             }
@@ -71,14 +71,13 @@ internal static class MemoryReport
         double? slope = null, intercept = null, correlation = null;
         if (samples.Count >= 3 && buckets.Count >= 2)
         {
-            var n = samples.Count;
             var mx = samples.Average(s => (double)s.LiveWorkers); var my = samples.Average(s => s.CopilotMb);
             var sxx = samples.Sum(s => (s.LiveWorkers - mx) * (s.LiveWorkers - mx));
             var syy = samples.Sum(s => (s.CopilotMb - my) * (s.CopilotMb - my));
             var sxy = samples.Sum(s => (s.LiveWorkers - mx) * (s.CopilotMb - my));
             if (sxx > 0) { slope = Math.Round(sxy / sxx, 1); intercept = Math.Round(my - sxy / sxx * mx, 1); if (syy > 0) correlation = Math.Round(sxy / Math.Sqrt(sxx * syy), 2); }
         }
-        return new MemoryReportResult(samples.Count, days, buckets, slope, intercept, correlation, null, unloads, loads);
+        return new MemoryReportResult(samples.Count, days, buckets, slope, intercept, correlation, unloads, loads);
     }
 
     /// <summary>Formats the report as Markdown.</summary>

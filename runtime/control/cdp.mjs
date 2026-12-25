@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
 // Browser control over the Chrome DevTools Protocol, driving a DEDICATED Edge instance that myDot starts itself:
 //  - its own throw-away profile folder (no cookies, saved passwords or sessions of the user's real Edge),
-//  - remote debugging bound to 127.0.0.1 on a random port; the page socket path carries a random id only this process learns
-//    from the profile's DevToolsActivePort file,
+//  - remote debugging bound to 127.0.0.1 on a random port. The port is not secret: any local process can read /json/list
+//    and connect, so the method allow-list below protects against the model, not against other software on this computer,
 //  - a fixed method allow-list, so screenshots, screencasts, cookie or storage reads, input injection and file access are
 //    unreachable (not merely discouraged),
 //  - page scripts are fixed templates; the model supplies only data (a selector or text) that is JSON-encoded into them.
@@ -20,6 +20,17 @@ const EDGE_PATHS = [
 /** @returns {string|null} Path of the installed Microsoft Edge executable, or null when none is found. */
 export const findEdge = () => EDGE_PATHS.find(existsSync) ?? null;
 
+// Page-side fingerprint of an element: what the credential and irreversible-action guards judged. describe() reports it and
+// click/type re-compute it, so an element swapped in by the page after the checks is refused.
+const FINGERPRINT = `(el) => {
+    const form = el.closest("form");
+    const pw = "input[type=password]";
+    const signIn = !!(el.matches(pw) || (form ? form.querySelector(pw) : false));
+    const labelEl = el.labels && el.labels[0];
+    const label = ((el.getAttribute("aria-label") || (labelEl && labelEl.innerText) || el.innerText || el.title || el.alt || el.value || "") + "").trim().slice(0, 120);
+    return JSON.stringify([el.tagName.toLowerCase(), el.type || "", el.name || "", el.id || "", el.autocomplete || "", el.placeholder || "", label, signIn]);
+  }`;
+
 // Fixed page-side function templates evaluated by EdgeBrowser; callers pass only JSON-encoded data as the argument.
 const SCRIPTS = {
   location: `() => ({ href: location.href, title: document.title, ready: document.readyState })`,
@@ -32,13 +43,14 @@ const SCRIPTS = {
     const labelEl = el.labels && el.labels[0];
     const label = ((el.getAttribute("aria-label") || (labelEl && labelEl.innerText) || el.innerText || el.title || el.alt || el.value || "") + "").trim().slice(0, 120);
     window.__mydotTarget = el;
-    return { found: true, tag: el.tagName.toLowerCase(), type: el.type || "", name: el.name || "", id: el.id || "", autocomplete: el.autocomplete || "",
+    return { found: true, fingerprint: (${FINGERPRINT})(el), tag: el.tagName.toLowerCase(), type: el.type || "", name: el.name || "", id: el.id || "", autocomplete: el.autocomplete || "",
       placeholder: el.placeholder || "", label, signIn, disabled: !!el.disabled, editable: el.tagName === "INPUT" || el.tagName === "TEXTAREA" };
   }`,
-  click: `() => { const el = window.__mydotTarget; window.__mydotTarget = null; if (!el || !el.isConnected) return { ok: false }; el.click(); return { ok: true }; }`,
-  type: `(text) => {
+  click: `(expected) => { const el = window.__mydotTarget; window.__mydotTarget = null; if (!el || !el.isConnected || (${FINGERPRINT})(el) !== expected) return { ok: false }; el.click(); return { ok: true }; }`,
+  type: `(arg) => {
     const el = window.__mydotTarget; window.__mydotTarget = null;
-    if (!el || !el.isConnected) return { ok: false };
+    if (!el || !el.isConnected || (${FINGERPRINT})(el) !== arg.expected) return { ok: false };
+    const text = arg.text;
     el.focus();
     const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, "value").set.call(el, text);
@@ -75,6 +87,7 @@ export class EdgeBrowser {
   #pending = new Map();
   #next = 1;
   #profile = null;
+  #fingerprint = null;
 
   /**
    * @param {{edgePath?:string|null, dataDir:string, headless?:boolean, spawnFn?:Function, WebSocketImpl?:Function, fetchFn?:Function, extraArgs?:string[]}} options
@@ -95,6 +108,9 @@ export class EdgeBrowser {
   async open() {
     if (this.running) return;
     if (!this.edgePath) throw new Error("Microsoft Edge was not found on this computer.");
+    try {
+      for (const name of readdirSync(this.dataDir)) if (/^edge-profile-[0-9a-f]{12}$/.test(name)) rmSync(join(this.dataDir, name), { recursive: true, force: true });
+    } catch { /* leftovers from a crashed run are best-effort */ }
     this.#profile = join(this.dataDir, `edge-profile-${randomBytes(6).toString("hex")}`);
     mkdirSync(this.#profile, { recursive: true });
     const args = ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", `--user-data-dir=${this.#profile}`,
@@ -123,7 +139,8 @@ export class EdgeBrowser {
     this.#socket = new this.WebSocketImpl(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { this.#socket.onopen = resolve; this.#socket.onerror = () => reject(new Error("Could not connect to Edge.")); });
     this.#socket.onmessage = event => {
-      const message = JSON.parse(String(event.data));
+      let message;
+      try { message = JSON.parse(String(event.data)); } catch { return; }
       const waiter = this.#pending.get(message.id);
       if (!waiter) return;
       this.#pending.delete(message.id);
@@ -160,11 +177,16 @@ export class EdgeBrowser {
   /** @returns {Promise<{href:string,title:string,ready:string}>} Current page address, title and readyState. */
   location() { return this.#run("location"); }
   /** Finds an element and remembers it as the target for click()/type(). @param {string} selector CSS selector. @returns {Promise<object>} {found, tag, type, name, id, label, signIn, disabled, editable, ...}. */
-  describe(selector) { return this.#run("describe", String(selector)); }
+  async describe(selector) {
+    const found = await this.#run("describe", String(selector));
+    this.#fingerprint = found?.found ? found.fingerprint : null;
+    delete found?.fingerprint;
+    return found;
+  }
   /** Clicks the element last returned by describe() (one use). @returns {Promise<{ok:boolean}>} */
-  click() { return this.#run("click"); }
+  click() { const expected = this.#fingerprint; this.#fingerprint = null; return expected ? this.#run("click", expected) : Promise.resolve({ ok: false }); }
   /** Sets the value of the element last returned by describe() and fires input/change events (one use). @param {string} text @returns {Promise<{ok:boolean}>} */
-  type(text) { return this.#run("type", String(text)); }
+  type(text) { const expected = this.#fingerprint; this.#fingerprint = null; return expected ? this.#run("type", { expected, text: String(text) }) : Promise.resolve({ ok: false }); }
   /** @param {string} [selector] Optional CSS root. @param {number} [max] Text limit, clamped to 100..20000. @returns {Promise<object>} {found, href, title, text, truncated, controls[]} with up to 60 controls tagged by data-mydot-ref. */
   read(selector, max = 16000) { return this.#run("read", { selector: selector || null, max: Math.min(20000, Math.max(100, max)) }); }
 
