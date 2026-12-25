@@ -1,6 +1,8 @@
+/* Pasted-attachment handling: validates inbox files, describes them for the model and builds native image inputs. */
 import { existsSync, statSync, realpathSync, readFileSync, openSync, readSync, closeSync } from "node:fs";
 import { join, relative, isAbsolute, basename, extname } from "node:path";
 
+/** Attachment limits in bytes (and count per message); nativeImage is the largest image sent as a native model input. */
 export const INBOX_LIMITS = {
   count: 10,
   image: 10 * 1024 * 1024,
@@ -13,11 +15,13 @@ const imageTypes = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/
 const nativeImageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const textExtensions = new Set([".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".log", ".yml", ".yaml", ".ini", ".cs", ".mjs", ".js", ".ts", ".py", ".ps1", ".sql", ".rtf", ".tsv"]);
 
+/** @param {string} root myDot root. @returns {string} The data\inbox folder. */
 export const inboxRoot = root => join(root, "data", "inbox");
 
 const fmt = bytes => bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
 
 // Identifies an image by its leading bytes, regardless of the file's name.
+/** @param {string} path File to inspect. @returns {string|undefined} MIME for PNG/JPEG/GIF/WebP/BMP, else undefined (also on read errors). */
 export function sniffImageMime(path) {
   try {
     const fd = openSync(path, "r");
@@ -33,6 +37,7 @@ export function sniffImageMime(path) {
   return undefined;
 }
 
+/** True when the real path of `path` is strictly inside the inbox folder. */
 function insideInbox(root, path) {
   try {
     const base = realpathSync(inboxRoot(root));
@@ -41,7 +46,17 @@ function insideInbox(root, path) {
   } catch { return false; }
 }
 
+/**
+ * @typedef {{path: string, name: string, kind: "image"|"file"|"other"|"folder-reference", mime: string, size: number, description: string}} Attachment
+ */
 // Validates attachment metadata from the UI against the real files; never trusts sizes or paths it was given.
+/**
+ * Accepts inbox files (or folder references) within count, per-kind and total size limits.
+ * @param {string} root myDot root.
+ * @param {Array<{path: string, kind?: string, reference?: boolean, description?: string}>} [list]
+ * @returns {Attachment[]}
+ * @throws {Error} When the list is invalid, too large, missing on disk or outside the inbox.
+ */
 export function validateAttachments(root, list = []) {
   if (!Array.isArray(list)) throw new Error("Attachments must be a list.");
   if (list.length > INBOX_LIMITS.count) throw new Error(`Too many attachments: at most ${INBOX_LIMITS.count} per message.`);
@@ -71,6 +86,7 @@ export function validateAttachments(root, list = []) {
   return result;
 }
 
+/** @param {Attachment[]} list @returns {string} Text block listing each attachment with path and how to access it; "" when empty. */
 export function describeAttachments(list) {
   if (!list.length) return "";
   const lines = list.map((a, i) => {
@@ -82,12 +98,14 @@ export function describeAttachments(list) {
   return `\n\n[Pasted attachments saved by myDot; absolute paths below are readable by you (read_file) and by workers]\n${lines.join("\n")}`;
 }
 
+/** @param {Attachment[]} list @returns {Array<{type: "blob", data: string, mimeType: string, displayName: string}>} Base64 inputs for images small enough and of a supported type. */
 export function nativeAttachments(list) {
   return list.filter(a => a.kind === "image" && a.size <= INBOX_LIMITS.nativeImage && nativeImageTypes.has(a.mime))
     .map(a => ({ type: "blob", data: readFileSync(a.path).toString("base64"), mimeType: a.mime, displayName: a.name }));
 }
 
 // Lets workers read inbox files without a prompt; only the data\inbox tree qualifies.
+/** @param {{kind: string, managed?: boolean, path?: string, resolvedPath?: string}} request Normalized permission request. @param {string} root myDot root. @returns {boolean} */
 export function isInboxRead(request, root) {
   const requestedPath = request.resolvedPath ?? request.path;
   if (request.kind !== "read" || request.managed ||

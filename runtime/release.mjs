@@ -1,3 +1,4 @@
+/* Release staging: validates the checkout (syntax checks, tests, .NET build, self-test) and writes a staged update manifest under data\updates. */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, readFileSync, readdirSync, mkdirSync, rmSync } from "node:fs";
@@ -7,6 +8,16 @@ import { atomicJson } from "./continuity.mjs";
 
 const execute = promisify(execFile);
 
+/**
+ * Builds and validates a release into data\updates\stage-<uuid> and writes data\updates\pending.json (state "staged", with per-file SHA-256).
+ * Steps: version match between package.json and MyDot.csproj, blocked-version check, `node --check` of runtime files, tests, dotnet restore/publish, and the
+ * published app's --self-test. On any failure the stage directory is removed and the error rethrown; installation is not done here.
+ * @param {string} root Project root.
+ * @param {(label: string) => void} progress Called with a status label per step.
+ * @param {{signal?: AbortSignal, taskId?: string}} [options] Abort signal and the task that requested staging.
+ * @returns {Promise<{manifest: string, version: string, stage: string}>} Manifest path, version and stage directory.
+ * @throws {Error} When the SDK is missing, a staged update already exists, versions mismatch or are blocked, or any step fails.
+ */
 export async function stageRelease(root, progress, { signal, taskId } = {}) {
   signal?.throwIfAborted();
   const sdk = join(root, ".tools", "dotnet", "dotnet.exe");

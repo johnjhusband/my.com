@@ -1,3 +1,7 @@
+/*
+ * myDot runtime host: the coordinator process the Windows app launches (argv[2] = project root; JSON lines over stdin/stdout).
+ * Keeps the task ledger, the supervisor session and its tools, worker sessions and their warm/parked lifecycle, and handles app commands.
+ */
 import { createInterface } from "node:readline";
 import { resolve, join } from "node:path";
 import { existsSync, readFileSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
@@ -47,10 +51,12 @@ const contractPath = engine.startupContractPath(root, homedir());
 const contract = new ContractProgress();
 const emit = message => process.stdout.write(JSON.stringify(message) + "\n");
 const activityLog = new ActivityLog();
+/** Records an activity entry for a worker (redacted, persisted) and forwards it to the app as an "activity" message. */
 const note = (task, kind, summary, extra) => {
   const entry = activityLog.record(task, kind, summary, extra);
   emit({ type: "activity", id: task.id, entry });
 };
+/** Classifies a tool name into an activity kind: command, search, file-write, file-read or tool. */
 const toolKind = name => {
   const n = String(name ?? "").toLowerCase();
   if (/(powershell|bash|shell|command|terminal)/.test(n)) return "command";
@@ -61,6 +67,8 @@ const toolKind = name => {
 };
 const ledger = new Ledger(data, harnessId);
 const continuity = new Continuity(data, root, engine.transcripts);
+// Live worker controls by task id (warm or running). A control holds: session, cancelled, suspending, warm, keepAlive, lastUsedAt,
+// tracker (TurnTracker), turnTimer, toolCalls, build (AbortController), done/finish and closed/markClosed promises.
 const active = new Map();
 // Sessions being disconnected after a park, so a resume of the same task waits for the old session to close.
 const parking = new Map();
@@ -68,6 +76,7 @@ const lifecycleLimits = () => lifecycleSettings(loadWorkerSettings(data));
 // Counts and ids only, never text: lets the app log park/resume events and size the warm-session caps.
 const lifecycleEvent = (event, task, reason = "") => emit({ type: "worker-lifecycle", event, id: task.id, reason, ...poolStats(active) });
 const decisions = new Decisions(emit);
+// Supervisor session state: the session, the serialized request queue, shutdown flag, whether a turn is running, and the request being handled.
 let supervisor;
 let queue = Promise.resolve();
 let closing = false;
@@ -88,11 +97,22 @@ Completed and cancelled tasks stay stopped. Push-to-talk dictation capture alway
 Do not claim you have no source access or no memory; explain the actual delegated/persistent boundary.
 Do not call update_mydot for a question, suggestion, plan or a request to defer changes.`;
 const errorText = error => error instanceof Error ? error.message : String(error);
+/** Tells the app a task changed (sends the full task). */
 const changed = task => emit({ type: "task", task });
+/** Sends a status line to the app. */
 const status = text => emit({ type: "status", text });
 
 // The app owns the voice and the encrypted listening logs; supervisor tools for them ask it and wait for its answer.
 const voiceCalls = new Map();
+/**
+ * Sends a `<kind>-request` message to the app and waits for the matching "voice-response" command.
+ * @param {string} action Action name.
+ * @param {object} [args] Action arguments.
+ * @param {string} [kind] Channel: "voice", "listening", "screen", "control".
+ * @param {number} [timeoutMs] Rejects with an error after this long without an answer.
+ * @returns {Promise<any>} The app's result.
+ * @throws {Error} When shutting down (synchronously), on timeout, or when the app reports an error.
+ */
 function appCall(action, args = {}, kind = "voice", timeoutMs = 20000) {
   if (closing) throw new Error("Shutting down.");
   const id = randomUUID();
@@ -103,11 +123,22 @@ function appCall(action, args = {}, kind = "voice", timeoutMs = 20000) {
     emit({ type: `${kind}-request`, id, action, args });
   });
 }
+/** appCall on the "listening" channel that returns {ok: false, error: {code: "app-error"}} instead of throwing. */
 const listeningCall = async (action, args) => {
   try { return await appCall(action, args, "listening"); }
   catch (error) { return { ok: false, error: { code: "app-error", message: errorText(error) } }; }
 };
 
+/**
+ * Queues a request for the supervisor: records it in continuity (idempotent by id) and, serialized with other requests, sends it to the
+ * supervisor session and waits for the turn. A request found already "running" is sent as a recovery prompt with worker evidence.
+ * Marks the request done/failed, reports busy state to the app and may trigger a staged-release install check. Skips done, cancelled or already scheduled requests.
+ * @param {string} prompt Request text.
+ * @param {string} id Request id.
+ * @param {string} [kind] "user", "startup", "notification", ...
+ * @param {Array} [attachments] Saved attachments (images are re-sent natively).
+ * @returns {void}
+ */
 function notify(prompt, id, kind = "notification", attachments = []) {
   const request = continuity.accept(prompt, id, kind, attachments);
   if (request.state === "done" || request.state === "cancelled" || scheduled.has(request.id)) return;
@@ -145,10 +176,21 @@ Unfinished workers are automatically reconciled by the host. Completed actions m
   }, error => { if (!closing) emit({ type: "error", text: errorText(error) }); });
 }
 
+/** @param {{attachments?: Array}} request @returns {Array} Native image inputs for the request's attachments; [] on error. */
 function pastedAttachments(request) {
   try { return nativeAttachments(request.attachments ?? []); } catch { return []; }
 }
 
+/**
+ * Creates a worker task (idempotent per request/tool-call via dispatchKey), makes room under the live caps and starts it asynchronously.
+ * @param {string} objective Task brief.
+ * @param {string} harness Harness id.
+ * @param {string[]} connectors Connector names (checked by the engine).
+ * @param {boolean} [development] True for software-update (update_mydot) workers; only one may be active.
+ * @param {{title?: string, topic?: string, toolCallId?: string}} [invocation] Validated title and optional topic slug.
+ * @returns {{id: string, title: string, state: string, workspace: string, source?: string}}
+ * @throws {Error} When shutting down, the title/topic is invalid, a development worker is already active, the recovered turn already has workers, or no capacity.
+ */
 function dispatch(objective, harness, connectors, development = false, invocation = {}) {
   if (closing) throw new Error("Shutting down.");
   invocation = { ...invocation, title: validateTitle(invocation.title, objective) };
@@ -169,6 +211,12 @@ function dispatch(objective, harness, connectors, development = false, invocatio
   return { id: task.id, title: task.title, state: task.state, workspace: task.workspace, source: development ? root : undefined };
 }
 
+/**
+ * Returns the supervisor session, creating or resuming it on first use: a tool-locked session whose tools are the fixed coordination set
+ * (dispatch, status, messaging, files, voice, listening, screen, optional computer control). After creation it verifies the session's tool
+ * inventory matches exactly, closing it and throwing on mismatch. Events forward assistant messages (with compliance flags) and errors to the app.
+ * @returns {Promise<object>} The supervisor session.
+ */
 async function getSupervisor() {
   if (supervisor) return supervisor;
   const tool = (name, description, properties, required, handler) => ({
@@ -329,6 +377,14 @@ const workerKinds = {
 };
 const kindFor = createKindRegistry(workerKinds, harnessId);
 
+/**
+ * message_worker implementation: sends text to a live (running or idle-warm) worker; a parked worker yields an error pointing to resume_worker.
+ * @param {string} reference Task id, prefix or title.
+ * @param {string} message 1-30,000 characters.
+ * @param {"enqueue"|"immediate"} [mode]
+ * @param {Array} [attachments] Native attachments to include.
+ * @returns {Promise<object>} {ok: true, id, title, mode, delivered, state} or {ok: false, error: {code: "not-sent", message}}.
+ */
 async function messageWorker(reference, message, mode = "enqueue", attachments = []) {
   const fail = text => ({ ok: false, error: { code: MESSAGE_FAIL, message: text } });
   let task;
@@ -342,6 +398,11 @@ async function messageWorker(reference, message, mode = "enqueue", attachments =
   return kindFor(task).deliver(task, control, message.trim(), mode, attachments);
 }
 
+/**
+ * Sends a message into a live worker session. An idle-warm worker is claimed synchronously (becomes running, new turn begins) and
+ * returns to warm if the send fails.
+ * @returns {Promise<object>} Same shape as messageWorker.
+ */
 async function deliverToSession(task, control, message, mode, attachments = []) {
   const fail = text => ({ ok: false, error: { code: MESSAGE_FAIL, message: text } });
   const wasWarm = control.warm;
@@ -371,6 +432,7 @@ async function deliverToSession(task, control, message, mode, attachments = []) 
 }
 
 // Frees live-session capacity for a new running worker by parking least-recently-used warm sessions.
+/** @throws {Error} When the running-worker limit or live-session cap leaves no room. */
 function makeRoom() {
   if (runningCount(active) >= RUNNING_LIMIT) throw new Error("Four workers are already active. Wait for a completion update.");
   const room = planRoom(active, lifecycleLimits());
@@ -378,6 +440,7 @@ function makeRoom() {
   if (!room.ok) throw new Error("The live worker session limit is reached. Wait for a completion update.");
 }
 
+/** Starts (or restarts) the turn-timeout timer; after 24 hours without completion the turn is failed. */
 function armTurnTimer(task, control) {
   clearTimeout(control.turnTimer);
   control.turnTimer = setTimeout(() => completeTurn(task, control, { kind: "error", message: "Timeout after 86400000ms waiting for response completion" }), 86400000);
@@ -385,6 +448,13 @@ function armTurnTimer(task, control) {
 }
 
 // Single handler for the end of every turn of a session (first turn, follow-ups, resumed turns).
+/**
+ * On "done": records the result, goes idle-warm if keep-alive and capacity allow (parking older warm sessions) or result-ready otherwise,
+ * and notifies the supervisor. On error: marks the task failed and notifies. Ignored when cancelled, suspending or shutting down.
+ * @param {object} task Ledger task.
+ * @param {object} control Live worker control.
+ * @param {{kind: "done", text?: string}|{kind: "error", message: string}} outcome
+ */
 function completeTurn(task, control, outcome) {
   clearTimeout(control.turnTimer);
   control.tracker.end();
@@ -413,6 +483,7 @@ function completeTurn(task, control, outcome) {
 }
 
 // Parks an idle-warm worker: disconnects its session and leaves it resumable on disk. Returns true when it was warm.
+/** @param {object} task @param {object} control Live control. @param {string} reason Logged reason ("cap", "idle", "closed"). @returns {Promise<boolean>} */
 async function parkSession(task, control, reason) {
   if (!control.warm) return false;
   control.warm = false;
@@ -430,12 +501,19 @@ async function parkSession(task, control, reason) {
   return true;
 }
 
+/** Parks the worker with this id only if it is idle-warm, via its kind's park. @param {string} id @param {string} reason @returns {Promise<boolean>} Whether it was parked. */
 async function parkWorker(id, reason) {
   const control = active.get(id);
   if (!control?.warm) return false;
   return kindFor(ledger.get(id)).park(ledger.get(id), control, reason);
 }
 
+/**
+ * keep_alive implementation: marks a live, non-development worker to stay warm after its turn with an idle limit (1-240 minutes, default from settings).
+ * @param {string} reference Task id, prefix or title.
+ * @param {number} [minutes]
+ * @returns {object} {ok: true, ..., idleLimitMinutes, pool counts} or {ok: false, error: {code: "not-kept-alive"}}.
+ */
 function keepAlive(reference, minutes) {
   const fail = text => ({ ok: false, error: { code: "not-kept-alive", message: text } });
   let task;
@@ -452,6 +530,11 @@ function keepAlive(reference, minutes) {
   return { ok: true, id: task.id, title: task.title, state: task.state, keepAlive: true, idleLimitMinutes: limit, ...poolStats(active) };
 }
 
+/**
+ * close_topic implementation: parks an idle-warm worker now, or clears keep-alive on a mid-turn worker so it parks when the turn ends.
+ * @param {string} reference Task id, prefix or title.
+ * @returns {Promise<object>} {ok: true, ..., parked} or {ok: false, error: {code: "not-closed"}}.
+ */
 async function closeTopic(reference) {
   const fail = text => ({ ok: false, error: { code: "not-closed", message: text } });
   let task;
@@ -471,6 +554,13 @@ async function closeTopic(reference) {
 }
 
 // Shared by the Resume button ("resume" command) and the resume_worker tool.
+/**
+ * Wakes a parked worker from its saved session (after any in-progress park finishes) and starts it asynchronously with the follow-up text.
+ * @param {string} reference Task id, prefix or title.
+ * @param {string} [text] Follow-up instruction.
+ * @returns {Promise<object>} The task.
+ * @throws {Error} When shutting down, already active, at the running limit, or no saved session.
+ */
 async function resumeWorker(reference, text = "") {
   if (closing) throw new Error("Shutting down.");
   const task = ledger.resolve(reference);
@@ -488,6 +578,7 @@ async function resumeWorker(reference, text = "") {
   return task;
 }
 
+/** resume_worker tool wrapper: validates the text (1-30,000 characters) and returns {ok, id, title, state, started} or {ok: false, error: {code: "not-resumed"}}. */
 async function resumeWorkerTool(reference, text) {
   const fail = message => ({ ok: false, error: { code: "not-resumed", message } });
   if (typeof text !== "string" || !text.trim() || text.length > 30000) return fail("Provide follow-up text of 1-30,000 characters.");
@@ -497,6 +588,16 @@ async function resumeWorkerTool(reference, text) {
   } catch (error) { return fail(errorText(error)); }
 }
 
+/**
+ * Runs a worker for its whole live life: creates or resumes its engine session with permission handling (auto-approvals for project source,
+ * inbox and allow-all, otherwise a user decision), streams session events into the ledger and activity log, sends the first turn, then waits
+ * until the worker is parked, cancelled or failed. Development workers also get stage_mydot_release. Always cleans up in `finally`
+ * (closes the session, drops the control, then reconciles other workers).
+ * @param {object} task Ledger task.
+ * @param {boolean} [resume] Resume the saved session instead of creating one.
+ * @param {string} [followup] Follow-up text for a resumed worker.
+ * @returns {Promise<void>}
+ */
 async function runWorker(task, resume = false, followup = "") {
   followup ||= task.followup ?? "";
   const control = {
@@ -661,6 +762,7 @@ User follow-up: ${followup || "Automatically continue unfinished work; the user 
 }
 
 // Queues the startup-contract turn first so it precedes any recovered or new request.
+/** Cancels older pending startup requests, checks the contract file is readable (emitting an error if not) and queues a "startup" request. */
 function startSupervisorContract() {
   contract.reset();
   for (const old of continuity.pending().filter(r => r.kind === "startup")) continuity.update(old, { state: "cancelled" });
@@ -671,6 +773,7 @@ function startSupervisorContract() {
   notify(request.text, request.id, "startup");
 }
 
+/** Starts workers for recoverable tasks while running and live-session caps allow, parking least-recently-used warm sessions as needed. */
 function recoverWorkers() {
   for (const task of ledger.recoverable()) {
     if (runningCount(active) >= RUNNING_LIMIT) break;
@@ -681,6 +784,7 @@ function recoverWorkers() {
   }
 }
 
+/** Emits "update-ready" for a staged release once no workers run, the supervisor is idle and no requests are pending; fires once per staged release. */
 function maybeInstall() {
   if (stagedRelease && !closing && runningCount(active) === 0 && !supervisorActive && continuity.pending().length === 0) {
     emit({ type: "update-ready", manifest: stagedRelease.manifest });
@@ -688,6 +792,13 @@ function maybeInstall() {
   }
 }
 
+/**
+ * Cancels a worker: sets cancelled, aborts any build and its session, discards the staged release it created, disables auto-resume and ends its decisions.
+ * A task with no live control is just marked cancelled (unless already terminal).
+ * @param {string} id Full task id.
+ * @returns {Promise<void>}
+ * @throws {Error} When the id is unknown.
+ */
 async function cancel(id) {
   const task = ledger.get(id);
   const control = active.get(id);
@@ -713,6 +824,7 @@ async function cancel(id) {
   control.finish();
 }
 
+/** Graceful stop (once): marks live workers resumable (warm ones result-ready, running ones interrupted), aborts sessions, stops control and engine, then exits the process. */
 async function shutdown() {
   if (closing) return;
   closing = true;
@@ -730,6 +842,8 @@ async function shutdown() {
   process.exit(0);
 }
 
+// App commands arrive as JSON lines on stdin: submit, approve, cancel, stop-supervisor, resume, snapshot, clear-finished,
+// voice-response, control-*, shutdown. Failures are reported to the app as "error" messages.
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", line => {
   void (async () => {

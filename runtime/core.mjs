@@ -1,3 +1,4 @@
+/* Coordinator core: task ledger, worker-title rules, supervisor prompt/spec, task listings and the approval-decision queue. */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -5,11 +6,15 @@ import { homedir } from "node:os";
 import { atomicJson } from "./continuity.mjs";
 import { COPILOT_PROMPT_PARTS } from "../engine/copilot/prompts.mjs";
 
+/** Task states that need no further work (unless an interrupted task is auto-resumed). */
 export const TERMINAL = new Set(["result-ready", "failed", "cancelled", "interrupted"]);
+/** Exact set of tool names the supervisor session is allowed to have. */
 export const COORDINATOR_TOOLS = ["dispatch_worker", "task_status", "cancel_worker", "list_harnesses", "update_mydot", "read_file", "list_directory", "message_worker", "set_worker_title", "list_voices", "set_voice", "speak_sample", "listening_status", "listening_read", "listening_pause", "listening_resume", "listening_delete", "resume_worker", "keep_alive", "close_topic", "screen_windows", "screen_look"];
+/** Maximum topic slug length. */
 export const MAX_TOPIC = 40;
 
 // Topic slug: lowercase letters, digits and hyphens. Returns "" when none was given; throws a message the supervisor can act on.
+/** @param {unknown} value Raw topic. @returns {string} Normalized slug or "". @throws {Error} When not a valid slug. */
 export function normalizeTopic(value) {
   if (value === undefined || value === null || value === "") return "";
   const slug = String(value).trim().toLowerCase().replace(/[\s_]+/g, "-");
@@ -17,12 +22,14 @@ export function normalizeTopic(value) {
     throw new Error(`Topic "${value}" is not a slug: use 1-${MAX_TOPIC} lowercase letters, digits and hyphens, e.g. "voice" or "memory-fixes".`);
   return slug;
 }
+/** Maximum worker title length. */
 export const MAX_TITLE = 45;
 const PLACEHOLDER_TITLES = new Set(["title", "worker", "task", "untitled", "untitled worker", "new worker", "new task", "name", "purpose"]);
 
 const TITLE_PREFIX = /^[\s*_#>"'`]*title[\s*_]*(?::|\s[-–—]\s)[\s*_"'`]*/i;
 
 // Flattens whitespace and strips a "Title:" prefix and wrapping quotes. Never shortens or invents text.
+/** @param {unknown} value Raw title. @returns {string} Cleaned title ("" for non-strings). */
 export function normalizeTitle(value) {
   if (typeof value !== "string") return "";
   let flat = value.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
@@ -32,6 +39,13 @@ export function normalizeTitle(value) {
 const words = text => text.toLowerCase().match(/[a-z0-9']+/g) ?? [];
 
 // Validates a human-written worker title. Returns the clean title or throws an Error the supervisor can act on.
+/**
+ * Rejects empty, placeholder, "Read"/"User"-leading, path-like, over-long titles and ones repeating the objective's opening words.
+ * @param {unknown} value Proposed title.
+ * @param {string} [objective] Task objective to compare against.
+ * @returns {string} The normalized title.
+ * @throws {Error} With guidance for choosing a better title.
+ */
 export function validateTitle(value, objective = "") {
   const title = normalizeTitle(value);
   const hint = ` Provide a short plain-words title (at most ${MAX_TITLE} characters) saying why the worker exists, e.g. "Release 0.4.0: allow-all and file tools".`;
@@ -59,6 +73,11 @@ const TITLE_MIGRATION = {
   "21a86e5c": "Mic level trace while typing", "107c0d83": "Verify clipboard paste end to end",
   "ffb0932a": "Add rule 36 to wiki-first file"
 };
+/**
+ * Mutates tasks in place: applies fixed titles by ID prefix and normalizes other titles unless titleSource is "human".
+ * @param {object[]} tasks Ledger tasks.
+ * @returns {boolean} Whether anything changed.
+ */
 export function migrateTitles(tasks) {
   let changed = false;
   for (const task of tasks) {
@@ -69,12 +88,15 @@ export function migrateTitles(tasks) {
   }
   return changed;
 }
+/** @param {string} home Profile folder. @returns {string} Path of the wiki-first startup contract under .copilot\instructions. */
 export const startupContractPath = home => join(home, ".copilot", "instructions", "wiki-first.instructions.md");
 
 // Tracks whether the startup contract was read contiguously to the end through chunked read_file calls.
 export class ContractProgress {
   constructor() { this.reset(); }
+  /** Forgets progress (upTo = 0, complete = false). */
   reset() { this.upTo = 0; this.complete = false; }
+  /** @param {{ok?: boolean, offset?: number, length: number, bytes: number}} result A read_file result; sets `complete` once reading is contiguous to the end. */
   note(result) {
     if (!result?.ok || !Number.isFinite(result.offset)) return;
     if (result.offset <= this.upTo) this.upTo = Math.max(this.upTo, result.offset + result.length);
@@ -83,6 +105,7 @@ export class ContractProgress {
 }
 
 // First-turn instruction injected by the host at every supervisor session start (launch, restore, relaunch).
+/** @param {string} path Contract file path. @param {string} [blocker] Why the host could not read it, if so. @returns {string} The "[myDot startup]" message text. */
 export function startupPrompt(path, blocker = "") {
   return `[myDot startup]
 Startup contract. Your FIRST action in this session, before anything else, is to call read_file on
@@ -95,14 +118,22 @@ If read_file fails or the file is unreadable, report that blocker to the user pl
 Then reply with one short line saying the contract was applied (or the blocker). Do not dispatch workers for this.`;
 }
 
+/** Truncates to `max` characters after collapsing whitespace. */
 const clip = (value, max) => {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 };
 const FINISHED = new Set(["result-ready", "failed", "cancelled"]);
+/** @param {{state: string}} task @returns {boolean} True for result-ready, failed or cancelled tasks. */
 export const isFinished = task => FINISHED.has(task.state);
 
 // Compact one-line-per-task summary for task_status lists; full detail comes from taskDetail.
+/**
+ * @param {object[]} tasks Ledger tasks.
+ * @param {(task: object) => {lastActivityAt: string, idleSeconds: number, possiblyStalled: boolean}} reportFor Activity report per task.
+ * @param {{limit?: number, state?: string}} [options] limit is clamped 1-100; state is a comma list of exact states, "active" or "finished".
+ * @returns {{total: number, matched: number, shown: number, tasks: object[], note?: string}} Most recently updated tasks first.
+ */
 export function taskListing(tasks, reportFor, { limit = 25, state } = {}) {
   const wanted = String(state ?? "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
   const matches = task => !wanted.length || wanted.some(w =>
@@ -125,6 +156,12 @@ export function taskListing(tasks, reportFor, { limit = 25, state } = {}) {
 }
 
 // Full single-task detail, capped so the tool result stays well under the host's output limit.
+/**
+ * @param {object} task Ledger task.
+ * @param {{recent?: object[]}} report Activity report (oldest recent entries are dropped to keep the JSON under ~24 KB).
+ * @param {{resultChars?: number, resultOffset?: number}} [options] Result page size (500-12000, default 6000) and start offset.
+ * @returns {object} Task fields, a result page with resultNextOffset (null at the end), log tail and activity.
+ */
 export function taskDetail(task, report, { resultChars = 6000, resultOffset = 0 } = {}) {
   const size = Math.min(12000, Math.max(500, Number.isFinite(Number(resultChars)) ? Math.floor(Number(resultChars)) : 6000));
   const start = Math.max(0, Number.isFinite(Number(resultOffset)) ? Math.floor(Number(resultOffset)) : 0);
@@ -146,9 +183,11 @@ export function taskDetail(task, report, { resultChars = 6000, resultOffset = 0 
   return detail;
 }
 
+/** Harness list for the default Copilot CLI engine. */
 export const HARNESSES = harnessList({ harnessId: "copilot-cli", harnessDescription: "Isolated GitHub Copilot runtime workers; live output and individual approvals in myDot." });
 
 // The managed harness comes from the running engine; the other entries are honest "not implemented" markers.
+/** @param {{harnessId: string, harnessDescription: string}} engine @returns {Array<{id: string, mode: string, description: string}>} */
 export function harnessList({ harnessId, harnessDescription }) {
   return [
     { id: harnessId, mode: "managed", description: harnessDescription },
@@ -158,6 +197,7 @@ export function harnessList({ harnessId, harnessDescription }) {
   ];
 }
 
+/** @param {{managed?: boolean}} request Permission request. @param {boolean} allowAll @returns {{allow: true}|null} Allow when allow-all is on and the request is not engine-managed; otherwise null (undecided). */
 export function allowAllDecision(request, allowAll) {
   if (allowAll && !request?.managed) return { allow: true };
   return null;
@@ -165,6 +205,17 @@ export function allowAllDecision(request, allowAll) {
 
 // Engine-neutral supervisor session spec: only the fixed coordination tools, no built-in tools, no ambient config.
 // The engine adapter turns this into its SDK's lock-down options.
+/**
+ * @param {Array<{name: string}>} tools Tool definitions; names must exactly match COORDINATOR_TOOLS plus `extraTools`.
+ * @param {string} [project] Project text for the prompt.
+ * @param {() => boolean} [allowAll] Returns whether allow-all is currently on.
+ * @param {string} [root] myDot root.
+ * @param {object} [parts] Prompt parts.
+ * @param {string} [home] Profile folder.
+ * @param {string[]} [extraTools] Additional allowed tool names.
+ * @returns {{tools: object[], builtins: "none", discoverConfig: false, onPermission: Function, system: {mode: "replace", text: string}}}
+ * @throws {Error} When the tool names do not match the allowlist.
+ */
 export function coordinatorSpec(tools, project = "", allowAll = () => false, root = "", parts = COPILOT_PROMPT_PARTS, home = homedir(), extraTools = []) {
   const names = tools.map(t => t.name);
   const allowed = [...COORDINATOR_TOOLS, ...extraTools];
@@ -181,6 +232,7 @@ export function coordinatorSpec(tools, project = "", allowAll = () => false, roo
 }
 
 // The supervisor's system prompt: it reads and understands; workers execute.
+/** @param {string} project @param {string} root myDot root. @param {object} [parts] Prompt parts. @param {string} [home] Profile folder. @returns {string} System prompt text. */
 export function supervisorPrompt(project, root, parts = COPILOT_PROMPT_PARTS, home = homedir()) {
   const inbox = join(root, "data", "inbox");
   const workspaces = join(root, "data", "workspaces");
@@ -270,7 +322,17 @@ turn natively; look at them yourself. Text files you read with read_file. Format
 by path only: for those, and only those, hand the path to a worker to open.`;
 }
 
+/**
+ * Persistent worker task ledger (tasks.json in `directory`, workspaces under `directory\workspaces\<id>`). Saved atomically after changes.
+ * On load, unfinished tasks are recovered: cancelling becomes cancelled, idle-warm becomes result-ready, other non-terminal
+ * (and auto-resumable interrupted) tasks become resume-queued.
+ */
 export class Ledger {
+  /**
+   * @param {string} directory Ledger directory (created if missing).
+   * @param {string} [managedHarness] The only harness `create` accepts.
+   * @throws {Error} When tasks.json is not an array (refuses to overwrite it).
+   */
   constructor(directory, managedHarness = "copilot-cli") {
     this.managedHarness = managedHarness;
     this.directory = directory;
@@ -289,9 +351,19 @@ export class Ledger {
     }
     this.save();
   }
+  /** Persists all tasks atomically. */
   save() {
     atomicJson(this.path, this.tasks);
   }
+  /**
+   * Creates a queued task with its own workspace folder; idempotent by `metadata.dispatchKey` (returns the existing task).
+   * @param {string} objective Brief, 1-30000 characters.
+   * @param {string} [harness] Must equal the managed harness.
+   * @param {string[]} [connectors]
+   * @param {object} [metadata] Extra task fields (title, topic, dispatchKey, ...); a title marks titleSource "human".
+   * @returns {object} The task.
+   * @throws {Error} On an invalid brief or unsupported harness.
+   */
   create(objective, harness = this.managedHarness, connectors = [], metadata = {}) {
     if (typeof objective !== "string" || !objective.trim() || objective.length > 30000)
       throw new Error("A nonempty task brief of at most 30,000 characters is required.");
@@ -309,12 +381,14 @@ export class Ledger {
     this.save();
     return task;
   }
+  /** @param {string} id Full task id. @returns {object} The task. @throws {Error} When unknown. */
   get(id) {
     const task = this.tasks.find(t => t.id === id);
     if (!task) throw new Error("Unknown task ID.");
     return task;
   }
   // Accepts a full ID, a unique ID prefix (6+ chars) or a unique title fragment.
+  /** @param {string} reference ID, prefix or title (exact, then substring, case-insensitive). @returns {object} The task. @throws {Error} When empty, unknown or ambiguous. */
   resolve(reference) {
     const ref = String(reference ?? "").trim();
     if (!ref) throw new Error("A worker ID or title is required.");
@@ -329,26 +403,36 @@ export class Ledger {
     throw new Error("Unknown task ID.");
   }
   // Renames any task (running or finished) after validating the new title; returns the task.
+  /**
+   * Renames any task after validating the title and marks it human-titled.
+   * @param {string} reference Task id, prefix or title.
+   * @param {string} title New title.
+   * @returns {object} The updated task.
+   */
   rename(reference, title) {
     const task = this.resolve(reference);
     const clean = validateTitle(title, task.objective);
     return this.update(task.id, { title: clean, titleSource: "human" });
   }
+  /** Merges `patch` into a task, stamps `updated`, saves and returns the task. @param {string} id @param {object} patch @returns {object} */
   update(id, patch) {
     const task = this.get(id);
     Object.assign(task, patch, { updated: new Date().toISOString() });
     this.save();
     return task;
   }
+  /** Appends text to a task's log, keeping only the last 200,000 characters. @param {string} id @param {string} text */
   append(id, text) {
     const task = this.get(id);
     task.log = (task.log + text).slice(-200000);
     this.update(id, {});
   }
+  /** @returns {object[]} Queued or resume-queued tasks that are not marked autoResume false. */
   recoverable() {
     return this.tasks.filter(t => ["queued", "resume-queued"].includes(t.state) && t.autoResume !== false);
   }
   // Removes finished (result-ready, failed) and cancelled tasks from the list; workspace folders stay on disk.
+  /** @returns {string[]} Ids of the removed tasks. */
   clearFinished() {
     const removed = this.tasks.filter(isFinished).map(t => t.id);
     if (removed.length) {
@@ -359,12 +443,15 @@ export class Ledger {
   }
 }
 
+/** Pending approval requests: each is emitted as a "decision" event and resolves with the answer, or null on timeout, task cancel or close. */
 export class Decisions {
+  /** @param {(event: object) => void} emit Event sink. @param {number} [timeout] Ms before an unanswered request resolves null. */
   constructor(emit, timeout = 300000) {
     this.emit = emit;
     this.timeout = timeout;
     this.pending = new Map();
   }
+  /** @param {string} taskId @param {string} kind @param {object} details @returns {Promise<unknown>} The answer, or null if unanswered/cancelled. */
   request(taskId, kind, details) {
     const id = randomUUID();
     return new Promise(resolve => {
@@ -381,20 +468,30 @@ export class Decisions {
       this.emit({ type: "decision", id, taskId, kind, details });
     });
   }
+  /** Resolves a pending request. @param {string} id Decision id. @param {unknown} answer @throws {Error} When expired or already answered. */
   answer(id, answer) {
     const entry = this.pending.get(id);
     if (!entry) throw new Error("This approval expired or was already answered.");
     entry.finish(answer);
   }
+  /** Resolves all pending requests of a task with null. @param {string} taskId */
   cancelTask(taskId) {
     for (const entry of [...this.pending.values()])
       if (entry.taskId === taskId) entry.finish(null);
   }
+  /** Resolves every pending request with null. */
   close() {
     for (const entry of [...this.pending.values()]) entry.finish(null);
   }
 }
 
+/**
+ * Chains `operation` after the previous promise in `queue` so operations run one at a time; failures of earlier operations do not block later ones.
+ * @param {Promise<unknown>} queue Tail of the chain.
+ * @param {() => unknown} operation
+ * @param {(error: unknown) => unknown} onError Handler for this operation's failure.
+ * @returns {Promise<unknown>} New tail of the chain.
+ */
 export function enqueue(queue, operation, onError) {
   return queue.catch(() => {}).then(operation).catch(onError);
 }

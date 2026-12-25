@@ -1,10 +1,13 @@
+/* Scoped, read-only file access for the supervisor (read_file / list_directory) with secret-location blocking, plus persisted worker settings. */
 import { readFileSync, readdirSync, statSync, realpathSync, openSync, readSync, closeSync, existsSync } from "node:fs";
 import { resolve, join, relative, isAbsolute, sep } from "node:path";
 import { atomicJson } from "./continuity.mjs";
 import { lifecycleSettings } from "./lifecycle.mjs";
 
+/** Default and maximum bytes returned per read_file chunk. */
 export const READ_CHUNK = 16 * 1024;
 export const READ_CHUNK_MAX = 20 * 1024;
+/** Maximum directory entries returned by listDirectory. */
 export const LIST_LIMIT = 200;
 
 const blockedDirectories = new Set([
@@ -13,9 +16,16 @@ const blockedDirectories = new Set([
 ]);
 const blockedFiles = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|ntuser\.dat.*|hosts\.yml|.*\.(?:pfx|p12|kdbx|ppk)|.*(?:token|secret|credential|password)s?(?:\.[a-z0-9]+)?)$/i;
 
+/** @returns {{ok: false, error: {code: string, message: string}}} Structured error result. */
 const fail = (code, message) => ({ ok: false, error: { code, message } });
 
 // Returns a reason string when the path must not be exposed, otherwise null.
+/**
+ * @param {string} target Absolute path to test.
+ * @param {string} home Profile folder the path is relative to.
+ * @param {string} root myDot root (its data\copilot and data\listening stores are blocked).
+ * @returns {string|null} Reason it is blocked, or null.
+ */
 export function blockedReason(target, home, root) {
   const rel = relative(home, target);
   const segments = rel.split(sep).filter(Boolean);
@@ -37,6 +47,11 @@ export function blockedReason(target, home, root) {
   return null;
 }
 
+/**
+ * Resolves a user path (relative to `home`) to a real path, requiring it to lie under home, data\inbox, data\workspaces or `extra`
+ * (checked before and after symlink resolution) and not be blocked.
+ * @returns {{ok: true, path: string}|{ok: false, error: object}} Codes: invalid-path, out-of-scope, not-found, unreadable, blocked.
+ */
 function resolveScoped(input, home, root, extra = []) {
   if (typeof input !== "string" || !input.trim() || input.includes("\0")) return fail("invalid-path", "A nonempty path is required.");
   const requested = resolve(home, input);
@@ -59,6 +74,16 @@ function resolveScoped(input, home, root, extra = []) {
 
 // Reads one chunk (default 16KB, max 20KB) so results stay below the host's tool-output cap.
 // Follow nextOffset until eof is true to read an entire file.
+/**
+ * @param {string} input Path (relative to `home` or absolute within scope).
+ * @param {string} home Profile folder.
+ * @param {string} root myDot root.
+ * @param {number} [offset] Byte offset to start at.
+ * @param {number} [length] Bytes wanted (1 to 20 KB).
+ * @param {string[]} [extra] Additional allowed base folders.
+ * @returns {object} On success {ok, path, bytes, offset, length, eof, truncated, nextOffset, content, note?}; otherwise a structured error
+ *   (not-a-file, bad-offset, binary, unreadable and the resolveScoped codes). Chunks never end mid UTF-8 character.
+ */
 export function readTextFile(input, home, root, offset = 0, length = READ_CHUNK, extra = []) {
   const scoped = resolveScoped(input, home, root, extra);
   if (!scoped.ok) return scoped;
@@ -102,6 +127,14 @@ function completeUtf8Length(buffer) {
   return back + 1 < need ? i : buffer.length;
 }
 
+/**
+ * Lists a directory in scope, name-sorted, omitting blocked entries and capping at LIST_LIMIT.
+ * @param {string} input Directory path.
+ * @param {string} home Profile folder.
+ * @param {string} root myDot root.
+ * @param {string[]} [extra] Additional allowed base folders.
+ * @returns {object} {ok, path, entries: [{name, type, size?}], total, truncated} or a structured error.
+ */
 export function listDirectory(input, home, root, extra = []) {
   const scoped = resolveScoped(input, home, root, extra);
   if (!scoped.ok) return scoped;
@@ -125,6 +158,11 @@ export function listDirectory(input, home, root, extra = []) {
   }
 }
 
+/**
+ * Reads worker-settings.json from the data folder, falling back to defaults on a missing or invalid file.
+ * @param {string} data Data directory.
+ * @returns {{allowAll: boolean, stallSeconds: number, warmIdleMinutes: number, maxWarm: number, maxLive: number}}
+ */
 export function loadWorkerSettings(data) {
   const path = join(data, "worker-settings.json");
   try {
@@ -136,11 +174,18 @@ export function loadWorkerSettings(data) {
   return { allowAll: true, stallSeconds: stallSeconds(), ...lifecycleSettings() };
 }
 
+/** @param {unknown} value Seconds. @returns {number} Integer clamped to 30-86400; 300 when not numeric. */
 export function stallSeconds(value) {
   const n = Number(value);
   return Number.isFinite(n) ? Math.min(86400, Math.max(30, Math.floor(n))) : 300;
 }
 
+/**
+ * Merges `settings` over the currently saved worker settings, normalizes them and writes worker-settings.json atomically.
+ * @param {string} data Data directory.
+ * @param {object} settings Partial settings (allowAll, stallSeconds, warmIdleMinutes, maxWarm, maxLive).
+ * @returns {void}
+ */
 export function saveWorkerSettings(data, settings) {
   const current = loadWorkerSettings(data);
   atomicJson(join(data, "worker-settings.json"), {
