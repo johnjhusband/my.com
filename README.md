@@ -2,7 +2,7 @@
 
 myDot is a Windows desktop voice and text supervisor. Its default persona is **Cortana**: she listens for a wake word, converses, and delegates work to background GitHub Copilot workers that she supervises and reports on.
 
-**New here?** Read the plain-language [user guide](docs/USER-GUIDE.md). Developers: [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ENGINES.md](docs/ENGINES.md).
+**New here?** Read the plain-language [user guide](docs/USER-GUIDE.md). Developers: [architecture guide](docs/ARCHITECTURE.md), [feature list with tests](docs/FEATURES.md), [documentation map and standards](docs/README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ENGINES.md](docs/ENGINES.md).
 
 ## What it does
 

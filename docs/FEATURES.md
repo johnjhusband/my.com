@@ -1,0 +1,95 @@
+# myDot feature list
+
+Each feature states what it does, how to use it, and how to test it: manual steps, and the automated test that covers it. Manual steps use no special tools. Automated tests:
+
+- `npm test` runs the Node tests in `tests\*.test.mjs` (including the rollback scenarios).
+- `myDot.exe --self-test` runs the C# self-tests and writes `data\self-test.json` (synthetic data only, no audio, no microphone).
+- "Not automated" means only a person can check it (real microphone, real speakers, real AI service).
+
+Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
+
+## A. Conversation and supervisor
+
+**F-01 Typed conversation.** What: chat with the supervisor in the Conversation tab; answers appear as shaded blocks, with `You`, `Cortana` and `System` labels; long or system items collapse. Use: type in the box, Enter sends, Alt+Enter adds a line; "Show all" or "Hide details" switches density. Test manual: send "hello", confirm one You and one Cortana block, toggle Hide details. Automated: self-test `CheckConversationView`, `CheckIncrementalView`, `CheckComposer`; `tests\core.test.mjs` (supervisor prompt and queue).
+
+**F-02 Supervisor rules.** What: the supervisor answers briefly, asks one question at a time, never instructs the user, reuses workers by topic, and is checked by host compliance flags. Use: automatic. Test manual: ask a multi-part question and confirm one question back. Automated: `tests\core.test.mjs` (prompt-presence tests), `tests\compliance.test.mjs`.
+
+**F-03 Persistence and restart recovery.** What: requests are journalled before dispatch; after an app or runtime restart unfinished requests and running workers are resumed without a duplicate. Use: automatic. Test manual: close the app during a worker task, reopen, confirm the task continues. Automated: `tests\core.test.mjs` (continuity, restart, recovery), `tests\lifecycle.test.mjs` (auto-resume after restart); self-test `CheckContinuity`.
+
+**F-04 Paste and attachments.** What: pasted images and files become inbox attachments the supervisor can see. Use: Ctrl+V into the message box. Test manual: paste a screenshot and ask what it shows. Automated: self-test `CheckClipboardImages`; `tests\core.test.mjs` (pasted attachments).
+
+**F-05 Copilot sign-in pin.** What: the runtime uses one named GitHub account's token for Copilot, with plain messages when it is missing; the token is never stored. Use: Settings > Copilot sign-in account; sign in with `gh auth login`. Test manual: set an unknown account and read the System message. Automated: `tests\copilot-auth.test.mjs`; self-test (sign-in settings).
+
+## B. Workers
+
+**F-10 Dispatch and track workers.** What: `dispatch_worker` starts a background AI worker with a human title; `task_status` lists and details workers; `set_worker_title` renames; `cancel_worker` stops. Use: ask for a large task; ask "what are the workers doing?". Test manual: dispatch a small research task, see it in Workers, cancel one. Automated: `tests\core.test.mjs` (titles, task_status, dedupe), `tests\engine.test.mjs` (dispatch on the fake engine).
+
+**F-11 Message a running or warm worker.** What: `message_worker` sends a follow-up to a running worker or to an idle-warm one (delivered on the open session). A parked worker returns a clear instruction to resume it. Use: "tell the research worker to also check X". Test manual: as above while it runs. Automated: `tests\lifecycle.test.mjs` (fake-session host).
+
+**F-12 Resume a parked worker.** What: `resume_worker(id, text)` reopens a finished worker's saved session with a follow-up. The same function backs the Resume button. Use: ask for more on a finished topic. Test manual: finish a worker, ask for a follow-up, see the same title continue. Automated: `tests\lifecycle.test.mjs` ("UI button and supervisor tool share one resume function", host harness).
+
+**F-13 Keep warm and close topic.** What: `keep_alive(id, minutes?)` keeps a worker's session open after its turn (state `idle-warm`); `close_topic(id)` parks it at once. Warm workers park after 20 idle minutes, at most 3 warm and 6 live (LRU first; `data\worker-settings.json`). Use: automatic by supervisor ("that topic is done" closes). Test manual: Workers list shows `idle-warm`. Automated: `tests\lifecycle.test.mjs` (caps, idle expiry, turn tracker, close, shutdown).
+
+**F-14 Worker approvals.** What: worker actions that need permission appear under Approvals, single-use, scoped to one task, expiring closed. Use: Allow or Deny in the Approvals tab. Test manual: dispatch a task that writes a file with allow-all off. Automated: `tests\core.test.mjs` (approvals).
+
+**F-15 Worker limits.** What: running cap (default 4), allow-all toggle. Use: Settings > Worker limits. Test manual: change the limit, restart runtime. Automated: self-test `CheckWorkerLimits`; `tests\core.test.mjs` (allow-all).
+
+**F-16 Live activity.** What: redacted log of worker activity, recency and stalled-worker flags. Use: Workers tab; supervisor checks it. Test manual: watch a running worker's feed. Automated: `tests\core.test.mjs` (activity log).
+
+## C. Speech input
+
+**F-20 Push-to-talk dictation.** What: Ctrl+Alt+Space records, local Whisper transcribes into the message box; recordings over 28 s are cut at quiet points and joined, up to 10 minutes. Use: press the hotkey, speak, stop (auto-sends if the option is on). Test manual: dictate a 40 s paragraph and compare the text. Automated: self-test `CheckDictationChunker` (synthetic 5.5 min file), `CheckGain`; typing and Esc rules in `tests\typing-speech.test.mjs`.
+
+**F-21 Always-on listening.** What: with listening on, speech is cut into segments by VAD, transcribed locally, matched for the wake word and logged. States Listening, Private, Paused, Meeting, Dictating, No mic, Off are always shown. Use: first launch, accept the recording notice. Test manual: say "Cortana, what time is it" and see the request appear as `[heard]`. Automated: self-test `CheckVad`, `CheckController`, `CheckLog`, `CheckMeetingPolicy`. Not automated: real microphone and room noise.
+
+**F-22 Wake word.** What: Cortana, Court Anna or myDot at the start of a sentence (with many mis-hearings accepted, false matches such as "Anna is here" rejected); a bare name arms the next segment; a follow-up window accepts the next sentence without the name. Use: speak. Test manual: try "Hey Cortana, ...", then a follow-up without the name. Automated: self-test `CheckWake`, `CheckWakeVote`.
+
+**F-23 Request collection and end of speech.** What: a wake request stays open and appends continuations until the pause since true end of speech passes the request-end setting; a complete sentence is delivered in about 2-3 s; noise cannot delay it past a cap. Use: speak a long request with a pause; speak a short one. Test manual: time the delivery of a short sentence. Automated: self-test `CheckRequestCollection`, `CheckVad`.
+
+**F-24 Privacy mode.** What: Ctrl+Alt+P closes the microphone (not just mutes), discards queued audio, persists; lock and sleep force it. Use: hotkey or banner button. Test manual: press it, banner reads PRIVATE, say the wake word, nothing happens. Automated: self-test `CheckController` (state rules). Not automated: the real device handle.
+
+**F-25 Meeting policy.** What: detects Teams, Zoom or Webex holding an active capture session; default listens only with positive recording evidence. Use: Listening settings > In meetings. Test manual: start a call and read the banner. Automated: self-test `CheckMeetingPolicy`. Not automated: a live call.
+
+**F-26 Whisper residency.** What: the speech model unloads after idle minutes (default 10) while audio is buffered; reloads on the next speech. Use: Listening settings. Test manual: leave idle, then speak. Automated: self-test `CheckMemoryResidency`, `CheckResidency`.
+
+**F-27 Encrypted listening log.** What: transcripts are sealed per record (AES-256-GCM, key protected by DPAPI), kept 365 days, deletable. Use: Listening settings, or ask the supervisor to read or delete a day. Test manual: delete today's log and confirm it is empty. Automated: self-test `CheckLog`; `tests\listening.test.mjs` (read chunking, untrusted wrapping).
+
+## D. Speech output
+
+**F-30 Spoken replies.** What: replies are spoken complete (lists in order, quotes and acronyms handled); typing never interrupts. Voices: Kokoro, Piper, Windows (plus optional Edge online and Chatterbox). Use: Voice on; Settings > Voice for voice, speed, volume. Test manual: Test voice button; ask for a numbered list. Automated: self-test `CheckVoice`, `CheckVoiceEngine`, `CheckSpokenLists`, `CheckNoWordsDropped`, `CheckSpeechPipeline`; `tests\typing-speech.test.mjs`. Not automated: how it sounds.
+
+**F-31 Stop speaking.** What: Stop button, Esc or Ctrl+Alt+S ends speech. Use: any of the three. Test manual: start a long reply and stop it. Automated: `tests\typing-speech.test.mjs`; self-test `CheckVoiceEngine`.
+
+**F-32 Startup greeting.** What: one spoken greeting per start. Use: setting in Voice. Test manual: restart. Automated: self-test `CheckGreeting`.
+
+## E. Screen and computer
+
+**F-40 Screen look.** What: `screen_windows` and `screen_look` capture the screen or one window after local redaction (password boxes by UI Automation, window blocklist, OCR pattern rules); only the redacted image leaves. Use: "look at my screen". Test manual: open a page with a fake password and confirm it is black. Automated: `tests\screen.test.mjs`; self-tests `CheckPatterns`, `CheckBlocklist`, `CheckOcrFixture`, `CheckPasswordWindow`, `CheckDetectorsAndSeam`.
+
+**F-41 Computer control (off by default).** What: scoped, time-boxed grants for a site or app (read or act), visible log, Ctrl+Alt+K kill switch, no credential entry, confirmation for irreversible actions. Use: Settings > Computer control, then grant a scope. Test manual: grant read on a site, ask to click, confirm it refuses; use the kill switch. Automated: `tests\control.test.mjs` (includes a real Edge test, skipped if Edge is absent).
+
+## F. Updates, safety and operations
+
+**F-50 Self-update.** What: a dev worker (`update_mydot`) builds and stages a release; the app installs when idle and relaunches. Use: ask for a change. Test manual: observe the update status line and the version after relaunch. Automated: `tests\core.test.mjs` (cancelled request cannot stage), self-test `CheckUpdateValidation`.
+
+**F-51 Automatic rollback.** What: watchdog rolls back if the new version is not healthy in 120 s, hangs, or crash-loops, and blocks that version. Use: automatic. Test manual: none recommended on a working install. Automated: `tests\rollback.test.mjs` and `tests\rollback-selftest.ps1` (Scenario 9 guarded by `tests\updater-guard.test.mjs`); self-test `CheckUpdateSafety`.
+
+**F-52 Manual rollback.** What: Settings > Roll back to previous version, or `Rollback-MyDot.cmd` when the app will not start. Use: as named. Test manual: `.\Rollback-MyDot.ps1 -List`. Automated: `tests\rollback-selftest.ps1`.
+
+**F-53 Telemetry.** What: local hang detection, memory samples, lifecycle events; no text. Use: Settings > Open telemetry folder; `myDot.exe --memory-report`. Test manual: open the folder after a minute. Automated: self-test (`TelemetrySelfTests`), `CheckMemoryReport`.
+
+**F-54 Maintenance commands.** What: `--prune-sessions` (dry run unless `--apply`) and `--memory-report`. Use: command line. Test manual: run both. Automated: self-test `CheckPrune`, `CheckMemoryReport`.
+
+**F-55 Startup at sign-in, single instance.** What: registry Run entry; a second launch activates the first. Use: default on (installer `-NoStartup` skips). Test manual: launch twice. Automated: self-test `CheckActivation`; `StartupRegistration` command text is shared with the installer.
+
+**F-56 Window and layout memory.** What: remembers window position and size. Test manual: move, close, reopen. Automated: self-test `CheckWindow`.
+
+## G. Editions, install and engines
+
+**F-60 Editions and engines.** What: Cortana on GitHub Copilot (default) and Claude on the Claude Agent SDK, each in its own folder. Use: `scripts\Setup-Edition.ps1 -DryRun`. Test manual: build a Claude edition folder and sign in to Claude Code. Automated: `tests\engine.test.mjs`, `tests\claude-engine.test.mjs`; self-test (`EditionSelfTests`). Not automated: the real SDK and login.
+
+**F-61 Installer.** What: `Install-MyDot.ps1` sets up a new PC (runtimes, repository, build, npm, models, OCR pack, shortcut, startup entry). Use: run it; `-DryRun` first. Test manual: `-DryRun`; a clean machine run is not done yet. Automated: none (parse check only).
+
+## Standing rule for contributors
+
+Any change that adds or changes a feature, dependency, model, setting file or setup step must update this list, the architecture guide when structure changes, the user guide when users see it, and `Install-MyDot.ps1`. Write the feature's manual test and name its automated test here.
