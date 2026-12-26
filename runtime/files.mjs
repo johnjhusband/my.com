@@ -15,20 +15,16 @@ const blockedDirectories = new Set([
   "credentials", "protect", "vault", "user data"
 ]);
 // Under <root>\data only these folders are readable; everything else (updates, control, conversation, transcripts, settings) is private.
-const READABLE_DATA = new Set(["inbox", "workspaces"]);
-const blockedFiles = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|ntuser\.dat.*|hosts\.yml|.*\.(?:pfx|p12|kdbx|ppk)|.*(?:token|secret|credential|password)s?(?:\.[a-z0-9]+)?)$/i;
+const blockedFiles = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.git-credentials|\.netrc|\.npmrc|\.pypirc|ntuser\.dat.*|key\.bin|.*\.key|hosts\.yml|.*\.(?:pfx|p12|kdbx|ppk)|.*(?:token|secret|credential|password)s?(?:\.[a-z0-9]+)?)$/i;
 
 /** @returns {{ok: false, error: {code: string, message: string}}} Structured error result. */
 const fail = (code, message) => ({ ok: false, error: { code, message } });
-
-// Release status files that hold no secrets (versions, states, timestamps): the supervisor reads them to confirm which version runs and whether a staged release installed.
-const STATUS_FILES = new Set([join("updates", "status.json"), join("updates", "pending.json"), "app-status.json"]);
 
 // Returns a reason string when the path must not be exposed, otherwise null.
 /**
  * @param {string} target Absolute path to test.
  * @param {string} home Profile folder the path is relative to.
- * @param {string} root myDot root (under its data folder only inbox and workspaces are readable; copilot and listening stay blocked).
+ * @param {string} root myDot root (its own data folder is readable except data\copilot, data\listening and credential or key files).
  * @returns {string|null} Reason it is blocked, or null.
  */
 export function blockedReason(target, home, root) {
@@ -49,9 +45,6 @@ export function blockedReason(target, home, root) {
   // Encrypted listening logs, their key and diagnostic audio are reachable only through the listening_* tools.
   const listening = relative(join(root, "data", "listening"), target);
   if (!listening.startsWith("..") && !isAbsolute(listening)) return "private listening store (use listening_read)";
-  const inData = relative(join(root, "data"), target);
-  if (STATUS_FILES.has(inData.toLowerCase())) return null;
-  if (inData && !inData.startsWith("..") && !isAbsolute(inData) && !READABLE_DATA.has(inData.split(sep)[0].toLowerCase())) return "myDot private data";
   return null;
 }
 

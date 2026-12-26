@@ -243,7 +243,7 @@ test("supervisor file tools are read-only, scoped to home, capped and block secr
   assert.equal(readTextFile("missing.txt", home, appRoot).error.code, "not-found");
   assert.equal(readTextFile(".ssh\\id_rsa", home, appRoot).error.code, "blocked");
   assert.equal(readTextFile("myDot\\data\\copilot\\token.json", home, appRoot).error.code, "blocked");
-  assert.equal(readTextFile("myDot\\data\\conversation.json", home, appRoot).error.code, "blocked");
+  assert.equal(readTextFile("myDot\\data\\conversation.json", home, appRoot).content, "private");
   assert.equal(readTextFile(".claude\\notes.md", home, appRoot).error.code, "blocked");
   assert.equal(readTextFile("myDot\\data\\workspaces\\ok.txt", home, appRoot).content, "fine");
   assert.equal(readTextFile("..\\outside.txt", home, appRoot).error.code, "out-of-scope");
