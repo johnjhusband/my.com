@@ -98,6 +98,8 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 **F-61 Installer.** What: `Install-MyDot.ps1` sets up a new PC (runtimes, repository, build, npm, models, OCR pack, shortcut, startup entry). Use: run it; `-DryRun` first. Test manual: `-DryRun`; a clean machine run is not done yet. Automated: none (parse check only).
 
+**F-52 Reply checker.** What: after each supervisor turn, plain string checks (`runtime\reply-check.mjs`, no model) test the final reply against John's contract: no praise or apology (rule 7), no ending on a question or offer and no question-card tool (rule 9), prose indented with `>`, bold spans closed and one `COPILOT:` label (rule 28). A failed check only flags: the UI shows a "Reply check" line and rule ids (never the text) go to `data\reply-checks.jsonl`; the reply is not rewritten. No word limit (rule 38). Use: none. Test manual: have the supervisor end a reply with a question and read the Reply check line. Automated: `tests\reply-check.test.mjs`.
+
 ## Standing rule for contributors
 
 Any change that adds or changes a feature, dependency, model, setting file or setup step must update this list, the architecture guide when structure changes, the user guide when users see it, and `Install-MyDot.ps1`. Write the feature's manual test and name its automated test here.

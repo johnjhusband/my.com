@@ -1007,6 +1007,7 @@ internal sealed partial class MainForm : Form
                 approvalsPage.Text = $"Approvals ({decisionControls.Count})";
                 break;
             case "error": Append("Error", message.GetProperty("text").GetString() ?? "Unknown error"); break;
+            case "reply-check": Append("Reply check", message.GetProperty("text").GetString() ?? ""); break;
             case "fatal":
                 ready = false; send.Enabled = false;
                 runtimeStatus.Text = $"{Edition.Current.EngineLabel}: unavailable - restart runtime";

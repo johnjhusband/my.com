@@ -13,8 +13,7 @@ test("only open items are listed and the tracked backlog file holds the seeded i
     writeFileSync(join(root, "docs", "BACKLOG.json"), JSON.stringify({ items: [{ id: "a", title: "A", status: "open" }, { id: "b", title: "B", status: "done" }] }));
     assert.deepEqual(openItems(root).map(i => i.id), ["a"]);
     assert.match(nudgeText(openItems(root)), /^\[backlog\]\n.*\n1\. a: A\n.*Start the next item now/s);
-    const real = openItems(new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
-    for (const id of ["B3-part2", "release-tags", "pin-dialog-cause", "gliner-settings-clickthrough", "source-prompt-accuracy"]) assert.ok(real.some(i => i.id === id), id);
+    for (const id of ["B3-part2", "release-tags", "pin-dialog-cause", "gliner-settings-clickthrough", "source-prompt-accuracy"]) assert.ok(readFileSync(new URL("../docs/BACKLOG.json", import.meta.url), "utf8").includes(`"${id}"`), id);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -1,6 +1,6 @@
 {
   "items": [
-    { "id": "B3-part2", "status": "open", "title": "B3 part 2: rules checker", "detail": "plain string checks for John's contract rules on the supervisor's replies; fuzzy rules via Phi-4-mini only if needed, loaded on demand. Design first, report the deterministic rule list before any code" },
+    { "id": "B3-part2", "status": "done", "title": "B3 part 2: rules checker", "detail": "plain string checks for John's contract rules on the supervisor's replies; fuzzy rules via Phi-4-mini only if needed, loaded on demand. Design first, report the deterministic rule list before any code" },
     { "id": "release-tags", "status": "done", "title": "Create git release tags v0.15.4 onward", "detail": "tag each released version at its commit and push the tags" },
     { "id": "pin-dialog-cause", "status": "done", "title": "Verify the Settings pin dialog rejection cause", "detail": "why jhusband_microsoft was rejected; reproduce through the dialog" },
     { "id": "gliner-settings-clickthrough", "status": "done", "title": "GLiNER Settings screen click-through", "detail": "UI automation on a hidden probe window, no audio" },

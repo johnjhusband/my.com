@@ -14,6 +14,7 @@ import { loadEdition } from "../engine/edition.mjs";
 import { loadEngine } from "../engine/load.mjs";
 import { stageRelease } from "./release.mjs";
 import { queueRelease, processQueuedRelease, announceRelease } from "./queued-release.mjs";
+import { checkSupervisorReply, logReplyCheck, describeViolations } from "./reply-check.mjs";
 import { openItems, shouldNudge, nudgeText, lastNudgeAt, recordNudge } from "./backlog-nudge.mjs";
 import { readTextFile, listDirectory, loadWorkerSettings, stallSeconds } from "./files.mjs";
 import { normalizeReadArguments, listeningReadResult } from "./listening.mjs";
@@ -155,12 +156,14 @@ function notify(prompt, id, kind = "notification", attachments = []) {
       const session = await getSupervisor();
       const evidence = ledger.tasks.filter(t => t.requestId === request.id)
         .map(({ id, state, objective, result }) => ({ id, state, objective, result }));
-      await session.sendAndWait({ text: recovering
+      const reply = await session.sendAndWait({ text: recovering
         ? `[myDot recovery]\nContinue the interrupted conversation turn using saved session context.
 Do not blindly repeat the original request or redispatch existing tasks.
 Original intent: ${request.text}\nExisting task evidence: ${JSON.stringify(evidence)}
 Unfinished workers are automatically reconciled by the host. Completed actions must not be repeated.`
         : request.text, attachments: pastedAttachments(request) }, 3600000);
+      const broken = checkSupervisorReply(reply?.text);
+      if (broken.length) { logReplyCheck(join(data, "reply-checks.jsonl"), request.kind, broken); emit({ type: "reply-check", text: describeViolations(broken) }); }
       if (request.kind === "startup" && !contract.complete && !closing)
         emit({ type: "error", text: `Startup contract not applied: the supervisor did not read all of ${contractPath} itself (chunked read to end of file). It may be missing or unreadable.` });
       if (!closing && request.state !== "cancelled") continuity.update(request, { state: "done" });
