@@ -27,10 +27,16 @@ internal static class CopilotAuthSettings
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return DefaultLogin; }
     }
 
-    /// <summary>Saves the pinned login; throws ArgumentException if it is not valid.</summary>
+    /// <summary>Saves the pinned login (surrounding whitespace and invisible paste characters removed); throws ArgumentException naming the first rejected character if it is not valid.</summary>
     internal static void Save(string root, string login)
     {
-        if (!ValidLogin(login)) throw new ArgumentException("Enter a GitHub user name (letters, digits, - and _).");
+        login = new string(login.Where(c => !char.IsWhiteSpace(c) && c is not ('\u200B' or '\u200C' or '\u200D' or '\uFEFF')).ToArray());
+        if (!ValidLogin(login))
+        {
+            var bad = login.FirstOrDefault(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_'));
+            var detail = bad != default ? $" Rejected character: '{bad}' (U+{(int)bad:X4})." : login.Length > 39 ? " It is longer than 39 characters." : "";
+            throw new ArgumentException("Enter a GitHub user name (letters, digits, - and _)." + detail);
+        }
         ConversationStore.Save(PathFor(root), new { pinnedLogin = login });
     }
 

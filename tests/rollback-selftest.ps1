@@ -21,6 +21,11 @@ function Report {
 switch ($Mode) {
     'crash' { exit 3 }
     'hang' { Start-Sleep -Seconds 600 }
+    'model-unavailable' {
+        Report
+        @{ version = $Version; code = 'model-unavailable'; message = 'Model is not available'; at = [DateTimeOffset]::UtcNow.ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $data 'updates\health-failure.json')
+        Start-Sleep -Seconds 600
+    }
     'healthy' {
         Report
         @{ version = $Version; pid = $PID; at = [DateTimeOffset]::UtcNow.ToString('o') } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $data 'updates\healthy.json')
@@ -211,6 +216,20 @@ function Watch-Update {
     Expect (-not (Test-Path (Join-Path $r 'data\updates\pending.json'))) 'successful update consumes the pending manifest'
     Expect (@(Get-KnownGood $r).Count -eq 1 -and (Get-KnownGood $r)[0].version -eq '0.16.0') 'working-directory fix preserves the previous version'
     Expect (Test-Sentinels $r) 'working-directory fix leaves conversation, listening log and keys untouched'
+
+    Write-Host 'Scenario 10: supervisor model unavailable on first start rolls back at once'
+    $r = New-Root 'model-unavailable'
+    New-FakeApp $r '0.16.0' 'healthy'
+    Install-Fake $r '0.16.0' '0.16.1' 'model-unavailable'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $out = Watch $r '0.16.1' @{ HealthSeconds = 60 }
+    Expect ($out.result -eq 'rolled-back' -and $out.version -eq '0.16.0') 'unavailable model rolls back to the known-good version'
+    Expect ($clock.Elapsed.TotalSeconds -lt 30) 'rollback does not wait for the health timeout'
+    Expect ($out.text -match 'supervisor model was unavailable' -and $out.text -match 'model-unavailable') 'rollback reason names the model failure'
+    Expect (Test-VersionBlocked $r '0.16.1') 'build with the unavailable model is blocked'
+    Expect ((Read-Json (Join-Path $r 'data\updates\status.json')).error -match 'supervisor model') 'status.json records why'
+    Expect ((Launched $r)[-1] -eq '0.16.0 healthy') 'known-good version relaunched'
+    Expect (Test-Sentinels $r) 'data untouched after model rollback'
 }
 finally {
     foreach ($id in $global:procs) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }

@@ -71,6 +71,8 @@ internal static class TelemetrySelfTests
             if (CopilotAuthSettings.Load(testRoot) != CopilotAuthSettings.DefaultLogin || CopilotAuthSettings.DefaultLogin.Length != 0) throw new Exception("Pinned login must default to not pinned (empty).");
             CopilotAuthSettings.Save(testRoot, "example-user_1");
             if (CopilotAuthSettings.Load(testRoot) != "example-user_1") throw new Exception("Pinned login did not persist.");
+            CopilotAuthSettings.Save(testRoot, " \u200Bexample_work \r\n");
+            if (CopilotAuthSettings.Load(testRoot) != "example_work" || !CopilotAuthSettings.ValidLogin("example_work")) throw new Exception("Underscore login or pasted whitespace was rejected.");
             if (CopilotAuthSettings.ValidLogin("bad name") || CopilotAuthSettings.ValidLogin("-x") || CopilotAuthSettings.ValidLogin("")) throw new Exception("Invalid login accepted.");
             File.Delete(Path.Combine(testRoot, "data", "copilot-auth.json"));
             tests.Add("Copilot auth pinning: pinned login defaults to empty (not pinned), persists, rejects invalid names (synthetic accounts only).");

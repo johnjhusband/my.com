@@ -1,7 +1,7 @@
 // Copilot sign-in pinning: resolves the token of one named GitHub account through gh and verifies the identity
 // Copilot reports. Tokens are never logged or placed in status objects.
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Value used when no valid pinned login is configured: empty means authentication is not pinned. */
@@ -29,6 +29,49 @@ export function loadPinnedLogin(data) {
     const value = JSON.parse(readFileSync(path, "utf8"))?.pinnedLogin;
     return typeof value === "string" && LOGIN.test(value.trim()) ? value.trim() : DEFAULT_PINNED_LOGIN;
   } catch { return DEFAULT_PINNED_LOGIN; }
+}
+
+/**
+ * Lists the GitHub logins gh is signed in as on github.com (parsed from `gh auth status`; no tokens are read).
+ * @param {(env:object)=>string} [run] Returns the status text (injectable for tests); empty when gh is missing or fails.
+ * @param {object} [environment] Environment the lookup starts from (ambient tokens are stripped so every stored account is listed).
+ * @returns {string[]} Unique valid logins, in the order gh prints them.
+ */
+export function listGhAccounts(run = defaultStatusRun, environment = process.env) {
+  const text = String(run(sanitizedEnvironment(environment)) ?? "");
+  const found = [];
+  for (const match of text.matchAll(/Logged in to github\.com account (\S+)/g))
+    if (LOGIN.test(match[1]) && !found.includes(match[1])) found.push(match[1]);
+  return found;
+}
+
+/**
+ * Picks the account to pin when the user has not chosen one: the only signed-in account, or, when several are
+ * signed in, the single Enterprise Managed account (its login contains "_"). Anything ambiguous returns null.
+ * @param {string[]} accounts Signed-in logins.
+ * @returns {string|null} The login to pin, or null when there is no unambiguous choice.
+ */
+export function chooseAccount(accounts) {
+  if (accounts.length === 1) return accounts[0];
+  const managed = accounts.filter(login => login.includes("_"));
+  return managed.length === 1 ? managed[0] : null;
+}
+
+/**
+ * Upgrade step for installs that have no copilot-auth.json: writes the pin file for the account chosen by chooseAccount,
+ * so an existing install keeps signing in as it did before pinning became a setting. Never overwrites an existing file.
+ * @param {string} data Data directory.
+ * @param {(env:object)=>string} [run] gh status runner (injectable for tests).
+ * @returns {{migrated:boolean,login?:string}} The login written, when one was.
+ */
+export function migratePinnedLogin(data, run = defaultStatusRun) {
+  const path = authSettingsPath(data);
+  if (existsSync(path)) return { migrated: false };
+  const login = chooseAccount(listGhAccounts(run));
+  if (!login) return { migrated: false };
+  mkdirSync(data, { recursive: true });
+  writeFileSync(path, JSON.stringify({ pinnedLogin: login }, null, 2), { flag: "wx" });
+  return { migrated: true, login };
 }
 
 /**
@@ -72,6 +115,12 @@ const notSignedIn = login => `GitHub account ${login} is not signed in to gh on 
 // Runs gh synchronously (15 s timeout, no console window) and returns its stdout; throws on failure.
 function defaultRun(args, env) {
   return execFileSync("gh", args, { encoding: "utf8", windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"], timeout: 15000 });
+}
+
+// Runs `gh auth status` and returns its text (older gh prints it on stderr); empty when gh is missing or times out.
+function defaultStatusRun(env) {
+  const result = spawnSync("gh", ["auth", "status", "--hostname", "github.com"], { encoding: "utf8", windowsHide: true, env, timeout: 15000 });
+  return `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
 }
 
 // After the SDK starts, confirms the session belongs to the pinned login. Returns a status object.

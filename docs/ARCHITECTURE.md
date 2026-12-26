@@ -197,7 +197,7 @@ sequenceDiagram
 
 ### 6.5 Rollback
 
-The new build writes `data\updates\healthy.json` only once the window is shown, the runtime is ready and listening has decided its state. The watchdog rolls back automatically when that does not happen in 120 s, on an early exit, on a hang, or after three crashes in five minutes; the failed version is added to `blocked-versions.json`. Manual routes: Settings > Roll back, or `Rollback-MyDot.cmd` when the app will not start. The installer verifies every SHA-256 of a known-good copy before restoring it. Only `app\` and `data\updates\` are touched.
+The new build writes `data\updates\healthy.json` only once the window is shown, the runtime is ready, listening has decided its state and the supervisor model has answered a one-word check for this version (`model-verified.json`). A hard model failure writes `health-failure.json` and the watchdog rolls back immediately, recording the reason. The watchdog also rolls back automatically when healthy is not reported in 120 s, on an early exit, on a hang, or after three crashes in five minutes; the failed version is added to `blocked-versions.json`. Staging itself requires a hidden launch proof with the real engine (`runtime\launch-proof.mjs`, run by `release.mjs`). Manual routes: Settings > Roll back, or `Rollback-MyDot.cmd` when the app will not start. The installer verifies every SHA-256 of a known-good copy before restoring it. Only `app\` and `data\updates\` are touched.
 
 ## 7. Deployment view
 

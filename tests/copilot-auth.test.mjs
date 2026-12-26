@@ -1,10 +1,11 @@
 // Tests Copilot pinned-account auth: default and configured login, token resolution through gh, error messages, environment stripping and no token on disk.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PINNED_LOGIN, loadPinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus, authSettingsPath } from "../engine/copilot/auth.mjs";
+import { createEngine } from "../engine/copilot/index.mjs";
+import { DEFAULT_PINNED_LOGIN, loadPinnedLogin, migratePinnedLogin, chooseAccount, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus, authSettingsPath } from "../engine/copilot/auth.mjs";
 
 // Synthetic gh: accounts and tokens are fake; the active account must not matter.
 const fakeGh = (accounts, active) => (args, env) => {
@@ -65,4 +66,54 @@ test("host never writes the token anywhere", () => {
   const source = readFileSync(new URL("../engine/copilot/index.mjs", import.meta.url), "utf8");
   assert.match(source, /resolvePinnedToken/);
   assert.doesNotMatch(source, /auth", "token"/);
+});
+
+const statusText = (...logins) => logins.map((l, i) => `github.com\n  ✓ Logged in to github.com account ${l} (keyring)\n  - Active account: ${i === 0 ? "true" : "false"}\n`).join("");
+
+test("upgrade path: a missing pin file is migrated to the only or the sole managed account, never overwritten", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-"));
+  try {
+    assert.deepEqual(migratePinnedLogin(dir, () => statusText("octo-personal", "octo_corp")), { migrated: true, login: "octo_corp" });
+    assert.equal(loadPinnedLogin(dir), "octo_corp");
+    assert.deepEqual(migratePinnedLogin(dir, () => statusText("someone-else")), { migrated: false });
+    assert.equal(loadPinnedLogin(dir), "octo_corp");
+    rmSync(authSettingsPath(dir));
+    assert.equal(migratePinnedLogin(dir, () => statusText("solo")).login, "solo");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("migration writes nothing when the account is ambiguous, absent or gh is unavailable", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-"));
+  try {
+    for (const text of [statusText("a-one", "b-two"), statusText("a_one", "b_two"), "", "You are not logged in"]) {
+      assert.equal(migratePinnedLogin(dir, () => text).migrated, false);
+      assert.equal(existsSync(authSettingsPath(dir)), false);
+    }
+    assert.equal(chooseAccount([]), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an empty or invalid pin file is not pinned, and start() reports a plain error instead of using the active account", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-"));
+  try {
+    writeFileSync(authSettingsPath(dir), JSON.stringify({ pinnedLogin: "" }));
+    let started = false;
+    class FakeClient { async start() { started = true; } async getAuthStatus() { return { isAuthenticated: true, login: "octo-personal" }; } }
+    const engine = createEngine({ root: dir, data: dir, home: dir, env: {}, ClientClass: FakeClient, ghStatus: () => statusText("a-one", "b-two") });
+    const status = await engine.start();
+    assert.equal(status.ok, false);
+    assert.equal(status.code, "no-account");
+    assert.match(status.message, /Open Settings/);
+    assert.equal(started, false, "no SDK sign-in may start without a chosen account");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an install without the pin file keeps its account through createEngine", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-"));
+  try {
+    class FakeClient { async start() {} async getAuthStatus() { return { isAuthenticated: true, login: "octo_corp" }; } }
+    const engine = createEngine({ root: dir, data: dir, home: dir, env: {}, ClientClass: FakeClient, ghStatus: () => statusText("octo-personal", "octo_corp") });
+    assert.equal(loadPinnedLogin(dir), "octo_corp");
+    assert.equal(engine.manifest.id, "copilot");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

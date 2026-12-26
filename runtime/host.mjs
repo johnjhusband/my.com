@@ -871,6 +871,14 @@ input.on("line", line => {
       case "resume":
         await resumeWorker(command.id, String(command.text || ""));
         break;
+      case "verify-model": {
+        // The app asks once per installed version; the answer gates the build's health report (see UpdateSafety).
+        const verdict = typeof engine.verifyModel === "function"
+          ? await engine.verifyModel()
+          : { ok: true, code: "not-checked", hard: false, message: "This engine has no model check." };
+        emit({ type: "model-check", ok: verdict.ok === true, code: verdict.code, hard: verdict.hard === true, message: verdict.message });
+        break;
+      }
       case "snapshot": emit({ type: "snapshot", tasks: ledger.tasks, harnesses }); break;
       case "clear-finished": emit({ type: "tasks-removed", ids: ledger.clearFinished() }); break;
       case "voice-response": {

@@ -64,7 +64,8 @@ internal sealed partial class MainForm : Form
     private readonly System.Windows.Forms.Timer recordingLimit = new() { Interval = 600000 };
     private readonly System.Windows.Forms.Timer gainMonitor = new() { Interval = 150 };
     private readonly System.Windows.Forms.Timer health = new() { Interval = 3000 };
-    private bool greeted, ready, transitioning, transcribing, exiting, shutdownComplete, preparingSpeech, shownOnce, healthyReported;
+    private bool greeted, ready, transitioning, transcribing, exiting, shutdownComplete, preparingSpeech, shownOnce, healthyReported, modelGateOpen;
+    private string modelCheckCode = "pending";
     private long? lastRecognitionMilliseconds;
     private CancellationTokenSource? utterance;
     private uint modifiers = 3, key = (uint)Keys.Space;
@@ -921,6 +922,7 @@ internal sealed partial class MainForm : Form
                 foreach (var task in message.GetProperty("tasks").EnumerateArray()) UpdateTask(task);
                 foreach (var pending in history.Composer.Pending.ToArray()) _ = ResendAsync(pending);
                 GreetOnce();
+                RequestModelCheck();
                 break;
             case "history":
                 foreach (var entry in message.GetProperty("entries").EnumerateArray())
@@ -947,6 +949,9 @@ internal sealed partial class MainForm : Form
             case "auth":
                 copilotAuth = CopilotAuthSettings.Parse(message);
                 if (copilotAuth is { Ok: false } bad) Append($"{Edition.Current.EngineLabel} sign-in", bad.Message);
+                break;
+            case "model-check":
+                OnModelCheck(message);
                 break;
             case "tasks-removed":
                 foreach (var removed in message.GetProperty("ids").EnumerateArray())
@@ -1547,6 +1552,33 @@ internal sealed partial class MainForm : Form
         }
         catch (Exception e) { Append("Settings", e.Message); }
     }
+    // Once per installed version the supervisor model must answer a tiny request before this build reports itself healthy;
+    // a build whose model is unavailable is then rolled back by the watchdog instead of staying installed.
+    private void RequestModelCheck()
+    {
+        var version = Application.ProductVersion.Split('+')[0];
+        if (UpdateSafety.ModelVerified(root, version)) { modelGateOpen = true; modelCheckCode = "ok"; return; }
+        modelCheckCode = "checking";
+        _ = Task.Run(async () =>
+        {
+            try { await runtime.SendAsync(new { type = "verify-model" }); }
+            catch (Exception e) when (e is IOException or InvalidOperationException or ObjectDisposedException) { OnUi(() => modelCheckCode = "check-not-sent"); }
+        });
+    }
+    private void OnModelCheck(JsonElement message)
+    {
+        var version = Application.ProductVersion.Split('+')[0];
+        var ok = message.GetProperty("ok").GetBoolean();
+        var hard = message.TryGetProperty("hard", out var h) && h.ValueKind == JsonValueKind.True;
+        var code = message.TryGetProperty("code", out var c) ? c.GetString() ?? "" : "";
+        var text = message.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
+        modelCheckCode = ok ? "ok" : code;
+        telemetry?.Event("model-check", ("ok", ok), ("code", code));
+        if (ok) { UpdateSafety.WriteModelVerified(root, version); modelGateOpen = true; return; }
+        Append($"{Edition.Current.EngineLabel} model", text);
+        if (hard) UpdateSafety.WriteHealthFailure(root, version, code, text);
+        else modelGateOpen = true; // inconclusive (timeout/network): not a reason to remove a build; checked again next start
+    }
     private async Task ChangePinnedLoginAsync()
     {
         using var dialog = new Form { Text = "Copilot sign-in account", Width = 520, Height = 190, StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false };
@@ -1586,7 +1618,7 @@ internal sealed partial class MainForm : Form
     {
         if (exiting) return;
         // Tells the out-of-process watchdog (runtime\rollback-lib.ps1) that this build came up; without it a new build is rolled back.
-        if (!healthyReported && UpdateSafety.ShouldReportHealthy(shownOnce, ready, listening.Initialised))
+        if (!healthyReported && UpdateSafety.ShouldReportHealthy(shownOnce, ready, listening.Initialised, modelGateOpen))
         {
             healthyReported = true;
             UpdateSafety.WriteHealthy(root, Application.ProductVersion.Split('+')[0]);
@@ -1606,6 +1638,7 @@ internal sealed partial class MainForm : Form
                 pendingRequests = history.Composer.Pending.Count, opensAtSignIn = StartupRegistration.Registered(root),
                 listening = listening.Info.State.ToString(), listeningLabel = ListeningController.Label(listening.Info.State), listeningStreamOpen = listening.StreamOpen,
                 copilotAuth = new { pinnedLogin = copilotAuth?.Login ?? CopilotAuthSettings.Load(root), signedIn = copilotAuth?.Ok, status = copilotAuth?.Code ?? "pending" },
+                modelCheck = modelCheckCode,
                 telemetry = telemetry?.Summary()
             };
             var bytes = JsonSerializer.SerializeToUtf8Bytes(status);

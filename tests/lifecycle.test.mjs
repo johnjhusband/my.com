@@ -193,6 +193,7 @@ export class CopilotClient {
 
 const AUTH_STUB = `
 export const loadPinnedLogin = () => "tester";
+export const migratePinnedLogin = () => ({ migrated: false });
 export const resolvePinnedToken = () => ({ ok: true, token: "fake" });
 export const sanitizedEnvironment = env => ({ ...env });
 export const checkIdentity = () => ({ ok: true });

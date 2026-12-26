@@ -119,6 +119,8 @@ export function createEngine({ root, data, env = process.env, script = loadScrip
       return { pinnedLogin: "fake", ok: true, code: "ok", message: "Fake engine.", ...(script.auth ?? {}) };
     },
     async stop() {},
+    // Scripted model check: script.modelCheck (e.g. {ok:false, code:"model-unavailable", hard:true, message}) overrides the default success.
+    async verifyModel() { return { ok: true, code: "ok", hard: false, message: "Fake model answered.", ...(script.modelCheck ?? {}) }; },
     hasSession: id => read(id).length > 0,
     async createSession(spec) { return open(spec.id ?? randomUUID(), spec); },
     async resumeSession(id, spec) { return open(id, spec); },

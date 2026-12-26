@@ -620,9 +620,16 @@ internal static class SelfTests
             if (UpdateSafety.IsBlocked(temp, "0.4.0")) throw new Exception("Nothing should be blocked yet.");
             File.WriteAllText(Path.Combine(updates, "blocked-versions.json"), "{\"versions\":[{\"version\":\"0.4.0\",\"reason\":\"x\"}]}");
             if (!UpdateSafety.IsBlocked(temp, "0.4.0") || UpdateSafety.IsBlocked(temp, "0.4.1")) throw new Exception("Blocked-version lookup wrong.");
-            if (UpdateSafety.ShouldReportHealthy(false, true, true) || UpdateSafety.ShouldReportHealthy(true, false, true) ||
-                UpdateSafety.ShouldReportHealthy(true, true, false) || !UpdateSafety.ShouldReportHealthy(true, true, true))
-                throw new Exception("Healthy needs UI, runtime and listening state.");
+            if (UpdateSafety.ShouldReportHealthy(false, true, true, true) || UpdateSafety.ShouldReportHealthy(true, false, true, true) ||
+                UpdateSafety.ShouldReportHealthy(true, true, false, true) || UpdateSafety.ShouldReportHealthy(true, true, true, false) ||
+                !UpdateSafety.ShouldReportHealthy(true, true, true, true))
+                throw new Exception("Healthy needs UI, runtime, listening state and the supervisor model.");
+            if (UpdateSafety.ModelVerified(temp, "0.4.1")) throw new Exception("Model must not be verified before it answers.");
+            UpdateSafety.WriteHealthFailure(temp, "0.4.1", "model-unavailable", "x");
+            if (!File.Exists(Path.Combine(updates, "health-failure.json"))) throw new Exception("Model failure record not written.");
+            UpdateSafety.WriteModelVerified(temp, "0.4.1");
+            if (!UpdateSafety.ModelVerified(temp, "0.4.1") || UpdateSafety.ModelVerified(temp, "0.4.2") || File.Exists(Path.Combine(updates, "health-failure.json")))
+                throw new Exception("Model verification record wrong or failure record not cleared.");
             UpdateSafety.WriteHealthy(temp, "0.4.1");
             using (var marker = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(updates, "healthy.json"))))
                 if (marker.RootElement.GetProperty("version").GetString() != "0.4.1" || marker.RootElement.GetProperty("pid").GetInt32() != Environment.ProcessId)

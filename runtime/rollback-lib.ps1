@@ -216,6 +216,9 @@ function Watch-Update([string]$Root, [string]$Version, [scriptblock]$Launch, [in
         while (-not $healthy) {
             Start-Sleep -Milliseconds $PollMs
             if (Test-AppHealthy $Root $proc.Id $Version) { $healthy = $true; break }
+            # The app reports a hard supervisor-model failure (account/model unavailable) at once; waiting out the timeout would only delay the restore.
+            $failure = Read-Json (Join-Path $updates 'health-failure.json')
+            if ($failure -and $failure.version -eq $Version) { return & $roll "the supervisor model was unavailable on first start ($($failure.code): $($failure.message))" $proc.Id }
             $proc.Refresh()
             if ($proc.HasExited) { return & $roll "it exited (code $($proc.ExitCode)) before reporting healthy" 0 }
             if ([DateTime]::UtcNow -ge $deadline) { return & $roll "it did not report healthy (UI, supervisor runtime, listening state) within $HealthSeconds s" $proc.Id }

@@ -3,7 +3,8 @@
 import { CopilotClient, createAttributedResult } from "@github/copilot-sdk";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { loadPinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus } from "./auth.mjs";
+import { loadPinnedLogin, migratePinnedLogin, resolvePinnedToken, sanitizedEnvironment, checkIdentity, authStatus } from "./auth.mjs";
+import { checkSupervisorModel } from "./model-check.mjs";
 import { CONNECTOR_NAMES, workerProfile } from "./connectors.mjs";
 import { COPILOT_PROMPT_PARTS, contractPath } from "./prompts.mjs";
 import { sessionEvents, hasSession, conversations } from "./transcript.mjs";
@@ -78,18 +79,20 @@ class CopilotSession {
 /**
  * Creates the Copilot engine. Ambient GitHub tokens and OpenAI/Anthropic/provider variables are removed from the
  * child environment; sign-in is pinned to one account whose token is kept in memory only.
- * @param {{root:string, data:string, home?:string, env?:object, ClientClass?:Function}} context ClientClass is injectable for tests.
+ * @param {{root:string, data:string, home?:string, env?:object, ClientClass?:Function, ghStatus?:Function}} context ClientClass and ghStatus (the gh account listing) are injectable for tests.
  * @returns {object} An engine satisfying engine\contract.mjs. start() returns an auth status (never a secret);
  *   sessions use a locked-down config for builtins "none" and a worker config (connectors, extra directories) otherwise;
  *   permission decisions map allow:true to approve-once and anything else to reject.
  */
-export function createEngine({ root, data, home = homedir(), env = process.env, ClientClass = CopilotClient }) {
+export function createEngine({ root, data, home = homedir(), env = process.env, ClientClass = CopilotClient, ghStatus }) {
   const environment = sanitizedEnvironment(env);
   for (const name of Object.keys(environment))
     if (/^(OPENAI_|ANTHROPIC_|COPILOT_PROVIDER|COPILOT_MODEL|COPILOT_CLI_PATH$)/i.test(name)) delete environment[name];
   // Copilot sign-in is pinned to one named account, independent of gh's active account. The token lives only in memory
   // and goes to the SDK/CLI child (and so to every worker session); it is never written to a file or log.
-  // An empty login means not pinned: the SDK uses the signed-in user and no identity check is made.
+  // An existing install without copilot-auth.json is migrated once to the unambiguous signed-in account; with no
+  // unambiguous account nothing is pinned and start() reports a plain error rather than using whatever gh has active.
+  migratePinnedLogin(data, ghStatus);
   const pinnedLogin = loadPinnedLogin(data);
   const pinned = pinnedLogin ? resolvePinnedToken(pinnedLogin) : null;
   const client = new ClientClass({
@@ -155,16 +158,14 @@ export function createEngine({ root, data, home = homedir(), env = process.env, 
       sessionEvents: (d, id) => sessionEvents(d, id)
     },
     async start() {
+      if (!pinnedLogin) return { pinnedLogin: "", ok: false, code: "no-account", message: "No GitHub account is chosen for Copilot, and none could be picked automatically. Open Settings, choose the Copilot sign-in account, and enter the GitHub user name that has Copilot." };
       if (pinned && !pinned.ok) return authStatus(pinned);
       await client.start();
       const auth = await client.getAuthStatus();
-      if (!pinned) {
-        const ok = auth?.isAuthenticated === true;
-        return { pinnedLogin: "", ok, code: ok ? "ok" : "copilot-rejected", message: ok ? "Copilot is using the signed-in GitHub account (no login pinned)." : "GitHub Copilot did not accept the current sign-in. Run gh auth login with a Copilot-enabled account." };
-      }
       return authStatus(checkIdentity(pinnedLogin, auth));
     },
     stop: () => client.stop(),
+    verifyModel() { return checkSupervisorModel(this, { cwd: root, system: "You are a connectivity check. Answer with one word." }); },
     hasSession: id => hasSession(data, id),
     async createSession(spec) {
       const extra = spec.id ? { sessionId: spec.id } : {};

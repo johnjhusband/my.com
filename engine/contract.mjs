@@ -9,6 +9,8 @@
 //   startupContractPath(root, home) -> string | null          the startup contract file the supervisor reads, if any
 //   extraReadPaths(root, home) -> string[]                    extra files the supervisor's read_file may open
 //   stop()              -> void
+//   verifyModel()       -> { ok, code, hard, message }       optional; one tiny real reply from the supervisor model. Never throws; hard=true
+//                                                              means the account/model is unusable (a new build must not stay installed)
 //   hasSession(id)      -> boolean                           a saved session for this id exists on disk
 //   createSession(spec) -> Session                           spec.id is the caller-chosen id when the engine supports it
 //   resumeSession(id, spec) -> Session

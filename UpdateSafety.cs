@@ -58,9 +58,50 @@ internal static class UpdateSafety
         return others.FirstOrDefault(k => k.Verified) ?? others.FirstOrDefault();
     }
 
-    // Healthy = window shown (UI up), supervisor runtime ready and the listening controller has reconciled its state at least once.
-    public static bool ShouldReportHealthy(bool uiShown, bool runtimeReady, bool listeningInitialised) =>
-        uiShown && runtimeReady && listeningInitialised;
+    // Healthy = window shown (UI up), supervisor runtime ready, the listening controller has reconciled its state at least once
+    // and the supervisor model has answered for this version (or its check was inconclusive for a reason other than the model itself).
+    public static bool ShouldReportHealthy(bool uiShown, bool runtimeReady, bool listeningInitialised, bool modelGateOpen) =>
+        uiShown && runtimeReady && listeningInitialised && modelGateOpen;
+
+    /// <summary>True when data\updates\model-verified.json says this version's supervisor model has already answered.</summary>
+    public static bool ModelVerified(string root, string version)
+    {
+        try
+        {
+            var path = Path.Combine(Updates(root), "model-verified.json");
+            if (!File.Exists(path)) return false;
+            using var json = JsonDocument.Parse(File.ReadAllText(path));
+            return json.RootElement.TryGetProperty("version", out var v) && v.GetString() == version;
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>Records that the supervisor model answered for this version and clears any earlier failure record.</summary>
+    public static void WriteModelVerified(string root, string version)
+    {
+        try
+        {
+            Directory.CreateDirectory(Updates(root));
+            var path = Path.Combine(Updates(root), "model-verified.json");
+            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(new { version, at = DateTimeOffset.UtcNow }));
+            File.Move(path + ".tmp", path, true);
+            File.Delete(Path.Combine(Updates(root), "health-failure.json"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Records that the supervisor model is unavailable for this version; the watchdog rolls the update back when it sees it. Contains no secrets or conversation text.</summary>
+    public static void WriteHealthFailure(string root, string version, string code, string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Updates(root));
+            var path = Path.Combine(Updates(root), "health-failure.json");
+            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(new { version, code, message, at = DateTimeOffset.UtcNow }));
+            File.Move(path + ".tmp", path, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
 
     /// <summary>Records the running version as healthy in data\updates\healthy.json (written atomically); IO errors are ignored.</summary>
     public static void WriteHealthy(string root, string version)

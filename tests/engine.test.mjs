@@ -41,7 +41,7 @@ test("the Cortana supervisor prompt matches the pinned text", () => {
 });
 
 test("worker notes keep the 0.15.7 provider rules for Copilot", () => {
-  const notes = createCopilot({ root: repo, data: join(tmpdir(), "mydot-notes"), env: {}, ClientClass: class { } }).workerNotes();
+  const notes = createCopilot({ root: repo, data: join(tmpdir(), "mydot-notes"), env: {}, ClientClass: class { }, ghStatus: () => "" }).workerNotes();
   assert.equal(notes, "Use Microsoft/GitHub products/accounts and the tools already available through them.\nDo not connect directly to OpenAI/Anthropic APIs, configure BYOK endpoints, or introduce vendor API keys.");
 });
 
@@ -81,10 +81,11 @@ test("copilot adapter locks the supervisor down, normalizes events and permissio
     async createSession(config) { captured.push(config); return { sessionId: config.sessionId ?? "w1", rpc: { tools: { initializeAndValidate: async () => {}, getCurrentMetadata: async () => ({ tools: config.tools.map(t => ({ name: t.name })) }) } }, disconnect: async () => {} }; }
   }
   try {
-    const engine = assertEngine(createCopilot({ root: repo, data, home: data, env: { OPENAI_API_KEY: "x", GH_TOKEN: "y", PATH: process.env.PATH }, ClientClass: Client }));
+    const engine = assertEngine(createCopilot({ root: repo, data, home: data, env: { OPENAI_API_KEY: "x", GH_TOKEN: "y", PATH: process.env.PATH }, ClientClass: Client, ghStatus: () => "" }));
     const options = captured[0].constructed;
-    assert.equal(options.useLoggedInUser, true, "no login pinned: the signed-in user is used");
+    assert.equal(options.useLoggedInUser, true, "no login pinned: no token is passed");
     assert.equal(options.gitHubToken, undefined);
+    assert.equal((await engine.start()).code, "no-account", "no pinned account: a plain error, not a silent fallback");
     assert.equal(options.env.OPENAI_API_KEY, undefined);
     assert.equal(options.env.GH_TOKEN, undefined);
     const handler = () => ({});

@@ -5,20 +5,21 @@ import { existsSync, readFileSync, readdirSync, mkdirSync, rmSync } from "node:f
 import { join, relative } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { atomicJson } from "./continuity.mjs";
+import { runLaunchProof } from "./launch-proof.mjs";
 
 const execute = promisify(execFile);
 
 /**
  * Builds and validates a release into data\updates\stage-<uuid> and writes data\updates\pending.json (state "staged", with per-file SHA-256).
  * Steps: version match between package.json and MyDot.csproj, blocked-version check, `node --check` of runtime files, tests, dotnet restore/publish, and the
- * published app's --self-test. On any failure the stage directory is removed and the error rethrown; installation is not done here.
+ * published app's --self-test, then a hidden launch proof with the real Copilot engine that must see the supervisor model answer (`prove` is injectable for tests). On any failure the stage directory is removed and the error rethrown; installation is not done here.
  * @param {string} root Project root.
  * @param {(label: string) => void} progress Called with a status label per step.
- * @param {{signal?: AbortSignal, taskId?: string}} [options] Abort signal and the task that requested staging.
+ * @param {{signal?: AbortSignal, taskId?: string, prove?: Function}} [options] Abort signal, the task that requested staging and the launch-proof function.
  * @returns {Promise<{manifest: string, version: string, stage: string}>} Manifest path, version and stage directory.
  * @throws {Error} When the SDK is missing, a staged update already exists, versions mismatch or are blocked, or any step fails.
  */
-export async function stageRelease(root, progress, { signal, taskId } = {}) {
+export async function stageRelease(root, progress, { signal, taskId, prove = runLaunchProof } = {}) {
   signal?.throwIfAborted();
   const sdk = join(root, ".tools", "dotnet", "dotnet.exe");
   if (!existsSync(sdk)) throw new Error("The maintained project-local .NET SDK is missing.");
@@ -57,6 +58,8 @@ export async function stageRelease(root, progress, { signal, taskId } = {}) {
     await run(join(stage, "myDot.exe"), ["--self-test", "--root", root], "Running Windows regression checks");
     const report = JSON.parse(readFileSync(join(root, "data", "self-test.json"), "utf8"));
     if (!report.passed || report.microphoneOpened !== false) throw new Error("Windows regression report did not pass.");
+    // The build must reach its real supervisor model before it can be staged (not the scripted engine).
+    await prove(root, stage, version, progress, { signal });
     const files = [];
     function inspect(directory) {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {

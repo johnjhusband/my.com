@@ -67,5 +67,6 @@ You can run the installer again at any time; steps that are finished are skipped
 - **Nothing is spoken:** check Voice on, volume, and that the default Windows output device works. Voices are downloaded by the installer; if you used `-SkipModels`, only Windows voices exist.
 - **Screenshot check says it did not run:** install the Windows OCR language pack (Settings > Time & language > Language & region > your language > Language options).
 - **The hotkey does not work:** another app may use it. Change it in Settings (privacy and stop shortcuts can be changed).
-- **myDot will not start after an update:** wait two minutes (it rolls back by itself) or run `Rollback-MyDot.cmd`.
+- **myDot will not start after an update:** wait two minutes (it rolls back by itself) or run `Rollback-MyDot.cmd`. An update whose AI model is unavailable is rolled back automatically and the reason is shown on the next start.
+- **"No GitHub account is chosen for Copilot":** open Settings > Copilot sign-in account and enter the GitHub user name that has Copilot (underscores are allowed).
 - **Reinstall or repair:** run `Install-MyDot.ps1` again; your `data` folder is not touched.

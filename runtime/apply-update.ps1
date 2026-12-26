@@ -56,6 +56,7 @@ try {
     }
     Remove-Item -LiteralPath $manifest
     Remove-Item -LiteralPath (Join-Path $directory 'healthy.json') -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $directory 'health-failure.json') -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath (Join-Path $directory 'rollback-notice.json') -Force -ErrorAction SilentlyContinue
     Write-Json $inventory ([pscustomobject]@{ version = $release.version; files = @($release.files) })
 
