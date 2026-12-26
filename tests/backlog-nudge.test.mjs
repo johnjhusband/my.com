@@ -13,6 +13,10 @@ test("only open items are listed and the tracked backlog file holds the seeded i
     writeFileSync(join(root, "docs", "BACKLOG.json"), JSON.stringify({ items: [{ id: "a", title: "A", status: "open" }, { id: "b", title: "B", status: "done" }] }));
     assert.deepEqual(openItems(root).map(i => i.id), ["a"]);
     assert.match(nudgeText(openItems(root)), /^\[backlog\]\n.*\n1\. a: A\n.*Start the next item now/s);
+    const text = nudgeText(openItems(root));
+    assert.match(text, /lowest-risk default and starting \(rules 9 and 10\)/);
+    assert.match(text, /Ask John only when the outcome truly cannot be defaulted/);
+    assert.match(text, /Never reply to this turn with only a status or a repeated question: take a concrete step \(dispatch, resume or message a worker\)/);
     for (const id of ["B3-part2", "release-tags", "pin-dialog-cause", "gliner-settings-clickthrough", "source-prompt-accuracy"]) assert.ok(readFileSync(new URL("../docs/BACKLOG.json", import.meta.url), "utf8").includes(`"${id}"`), id);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

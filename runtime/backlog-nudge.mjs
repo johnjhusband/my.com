@@ -27,7 +27,7 @@ export function shouldNudge({ idle, open, now, lastNudge, lastUserAt }) {
 /** @returns {string} The [backlog] turn text. */
 export function nudgeText(items) {
   const list = items.map((i, n) => `${n + 1}. ${i.id}: ${i.title}${i.detail ? ` - ${i.detail}` : ""}`).join("\n");
-  return `[backlog]\nOpen approved work items (docs\\BACKLOG.json):\n${list}\nYou are idle. Start the next item now (item 1 unless a blocker prevents it): dispatch or message the worker that owns it, then report progress. Mark an item done in docs\\BACKLOG.json when finished.`;
+  return `[backlog]\nOpen approved work items (docs\\BACKLOG.json):\n${list}\nYou are idle. Start the next item now (item 1 unless a blocker prevents it): dispatch, resume or message the worker that owns it, then report progress. Mark an item done in docs\\BACKLOG.json when finished.\nRoutine decisions are made by choosing the lowest-risk default and starting (rules 9 and 10). Ask John only when the outcome truly cannot be defaulted. Never reply to this turn with only a status or a repeated question: take a concrete step (dispatch, resume or message a worker) in this turn.`;
 }
 
 const stateFile = root => join(root, "data", "backlog-nudge.json");
