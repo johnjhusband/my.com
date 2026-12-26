@@ -76,7 +76,7 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 ## F. Updates, safety and operations
 
-**F-50 Self-update.** What: a dev worker (`update_mydot`) builds and stages a release; the app installs when idle and relaunches. Use: ask for a change. Test manual: observe the update status line and the version after relaunch. Automated: `tests\core.test.mjs` (cancelled request cannot stage), self-test `CheckUpdateValidation`.
+**F-50 Self-update.** What: a dev worker (`update_mydot`) builds and stages a release; the app installs when idle and relaunches. If a release is already pending, `stage_mydot_release` queues the new one (`data\updates\queued-release.json`); the next runtime start, after the pending release installs, stages it with the same checks and real-engine proof and sends the supervisor a turn saying what installed and what staged (`tests\queued-release.test.mjs`). Use: ask for a change. Test manual: observe the update status line and the version after relaunch. Automated: `tests\core.test.mjs` (cancelled request cannot stage), self-test `CheckUpdateValidation`.
 
 **F-51 Automatic rollback.** What: watchdog rolls back if the new version is not healthy in 120 s, hangs, crash-loops, or reports that its supervisor model is unavailable on first start (immediately, with the reason in `status.json` and the rollback notice), and blocks that version. Use: automatic. Test manual: none recommended on a working install. Automated: `tests\rollback.test.mjs` and `tests\rollback-selftest.ps1` (Scenario 9 guarded by `tests\updater-guard.test.mjs`); self-test `CheckUpdateSafety`.
 

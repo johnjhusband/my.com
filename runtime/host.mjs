@@ -13,6 +13,7 @@ import { Continuity, finishedTurn } from "./continuity.mjs";
 import { loadEdition } from "../engine/edition.mjs";
 import { loadEngine } from "../engine/load.mjs";
 import { stageRelease } from "./release.mjs";
+import { queueRelease, processQueuedRelease } from "./queued-release.mjs";
 import { readTextFile, listDirectory, loadWorkerSettings, stallSeconds } from "./files.mjs";
 import { normalizeReadArguments, listeningReadResult } from "./listening.mjs";
 import { ActivityLog, activityReport, clampCount, describeArguments, describePermission, redact } from "./activity.mjs";
@@ -634,6 +635,12 @@ Never produce audio: do not play sound, speak, run text-to-speech or voice sampl
         parameters: { type: "object", properties: {}, additionalProperties: false },
         handler: async () => {
           if (closing || control.cancelled) throw new Error("Update task was stopped.");
+          if (existsSync(pendingManifest)) {
+            const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+            queueRelease(root, version, task.id);
+            emit({ type: "update-status", text: `Release ${version} queued; it is staged automatically after the pending release installs.` });
+            return { staged: false, queued: true, version, message: `Another release is pending, so ${version} was queued. The app stages it automatically (same checks and real-engine proof) as soon as the pending release installs and reports to the supervisor. Finish your report now; do not wait or ask to be asked again.` };
+          }
           try {
             const release = await stageRelease(root, text => emit({ type: "update-status", text }),
               { signal: control.build.signal, taskId: task.id });
@@ -919,6 +926,13 @@ try {
   for (const request of continuity.pending()) if (request.kind !== "startup") notify(request.text, request.id, request.kind);
   recoverWorkers();
   maybeInstall();
+  // A release queued while another was pending is staged now that the pending one has installed.
+  void processQueuedRelease(root, {
+    stage: (r, progress) => stageRelease(r, progress),
+    progress: text => emit({ type: "update-status", text }),
+    notify: (text, id) => notify(text, id),
+    onStaged: release => { stagedRelease = release; }
+  }).catch(error => emit({ type: "error", text: errorText(error) }));
   // myDot's own idle timer (not the SDK's server-wide one): parks warm workers that have been idle past their limit.
   setInterval(() => {
     if (closing) return;
