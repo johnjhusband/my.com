@@ -14,6 +14,7 @@ import { loadEdition } from "../engine/edition.mjs";
 import { loadEngine } from "../engine/load.mjs";
 import { stageRelease } from "./release.mjs";
 import { queueRelease, processQueuedRelease, announceRelease } from "./queued-release.mjs";
+import { openItems, shouldNudge, nudgeText, lastNudgeAt, recordNudge } from "./backlog-nudge.mjs";
 import { readTextFile, listDirectory, loadWorkerSettings, stallSeconds } from "./files.mjs";
 import { normalizeReadArguments, listeningReadResult } from "./listening.mjs";
 import { ActivityLog, activityReport, clampCount, describeArguments, describePermission, redact } from "./activity.mjs";
@@ -934,6 +935,18 @@ try {
     onStaged: release => { stagedRelease = release; }
   }).then(result => { if (result === "none") announceRelease(root, { notify: (text, id) => notify(text, id) }); })
     .catch(error => emit({ type: "error", text: errorText(error) }));
+  // Deterministic backlog nudge (plain code, no model): an idle supervisor with open items is told to start the next one.
+  setInterval(() => {
+    if (closing) return;
+    const now = Date.now();
+    const lastUserAt = Math.max(0, ...continuity.state.requests.filter(r => r.kind === "user").map(r => Date.parse(r.created) || 0));
+    const items = openItems(root);
+    const idle = !supervisorActive && runningCount(active) === 0 && continuity.pending().length === 0 && !stagedRelease && !existsSync(pendingManifest);
+    if (shouldNudge({ idle, open: items.length, now, lastNudge: lastNudgeAt(root), lastUserAt })) {
+      recordNudge(root, now);
+      notify(nudgeText(items), `backlog:${now}`);
+    }
+  }, 60000).unref();
   // myDot's own idle timer (not the SDK's server-wide one): parks warm workers that have been idle past their limit.
   setInterval(() => {
     if (closing) return;
