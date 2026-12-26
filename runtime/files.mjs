@@ -21,6 +21,9 @@ const blockedFiles = /^(?:id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|\.git-credentia
 /** @returns {{ok: false, error: {code: string, message: string}}} Structured error result. */
 const fail = (code, message) => ({ ok: false, error: { code, message } });
 
+// Release status files that hold no secrets (versions, states, timestamps): the supervisor reads them to confirm which version runs and whether a staged release installed.
+const STATUS_FILES = new Set([join("updates", "status.json"), join("updates", "pending.json"), "app-status.json"]);
+
 // Returns a reason string when the path must not be exposed, otherwise null.
 /**
  * @param {string} target Absolute path to test.
@@ -47,6 +50,7 @@ export function blockedReason(target, home, root) {
   const listening = relative(join(root, "data", "listening"), target);
   if (!listening.startsWith("..") && !isAbsolute(listening)) return "private listening store (use listening_read)";
   const inData = relative(join(root, "data"), target);
+  if (STATUS_FILES.has(inData.toLowerCase())) return null;
   if (inData && !inData.startsWith("..") && !isAbsolute(inData) && !READABLE_DATA.has(inData.split(sep)[0].toLowerCase())) return "myDot private data";
   return null;
 }

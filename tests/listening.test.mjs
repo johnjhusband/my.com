@@ -49,4 +49,8 @@ test("listening tools are coordinator tools, the prompt treats transcripts as da
   assert.match(p, /summarize what I got done today/);
   assert.match(blockedReason("C:\\u\\myDot\\data\\listening\\2025-01-01.log", "C:\\u", "C:\\u\\myDot"), /listening/);
   assert.equal(blockedReason("C:\\u\\myDot\\runtime\\core.mjs", "C:\\u", "C:\\u\\myDot"), null);
+  for (const ok of ["updates\\status.json", "updates\\pending.json", "app-status.json"])
+    assert.equal(blockedReason(`C:\\u\\myDot\\data\\${ok}`, "C:\\u", "C:\\u\\myDot"), null, ok);
+  for (const no of ["copilot-auth.json", "updates\\blocked-versions.json", "updates\\status.json.bak", "conversation.json", "copilot\\config.json"])
+    assert.ok(blockedReason(`C:\\u\\myDot\\data\\${no}`, "C:\\u", "C:\\u\\myDot"), no);
 });
