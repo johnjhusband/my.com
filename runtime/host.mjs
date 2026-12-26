@@ -13,7 +13,7 @@ import { Continuity, finishedTurn } from "./continuity.mjs";
 import { loadEdition } from "../engine/edition.mjs";
 import { loadEngine } from "../engine/load.mjs";
 import { stageRelease } from "./release.mjs";
-import { queueRelease, processQueuedRelease } from "./queued-release.mjs";
+import { queueRelease, processQueuedRelease, announceRelease } from "./queued-release.mjs";
 import { readTextFile, listDirectory, loadWorkerSettings, stallSeconds } from "./files.mjs";
 import { normalizeReadArguments, listeningReadResult } from "./listening.mjs";
 import { ActivityLog, activityReport, clampCount, describeArguments, describePermission, redact } from "./activity.mjs";
@@ -932,7 +932,8 @@ try {
     progress: text => emit({ type: "update-status", text }),
     notify: (text, id) => notify(text, id),
     onStaged: release => { stagedRelease = release; }
-  }).catch(error => emit({ type: "error", text: errorText(error) }));
+  }).then(result => { if (result === "none") announceRelease(root, { notify: (text, id) => notify(text, id) }); })
+    .catch(error => emit({ type: "error", text: errorText(error) }));
   // myDot's own idle timer (not the SDK's server-wide one): parks warm workers that have been idle past their limit.
   setInterval(() => {
     if (closing) return;

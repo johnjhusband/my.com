@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { queueRelease, queuedRelease, processQueuedRelease } from "../runtime/queued-release.mjs";
+import { queueRelease, queuedRelease, processQueuedRelease, announceRelease, isNewer } from "../runtime/queued-release.mjs";
 
 const rig = () => {
   const root = mkdtempSync(join(tmpdir(), "qr-"));
@@ -44,6 +44,28 @@ test("a failed or already-running queued release is reported once and not retrie
     queueRelease(root, "2.0.0");
     assert.equal(await processQueuedRelease(root, { stage: async () => assert.fail("must not stage"), notify, running: "2.0.0" }), "stale");
     assert.match(sent[1].text, /already running/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("startup announces the installed version and a built-but-unstaged release once, and stays quiet when pending or queued", () => {
+  const { root, sent, notify } = rig();
+  try {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.10.0" }));
+    assert.equal(announceRelease(root, { notify, running: "1.9.0" }), "sent");
+    assert.match(sent[0].text, /Installed and running: 1\.9\.0.*1\.10\.0.*not staged.*update_mydot/s);
+    assert.equal(announceRelease(root, { notify, running: "1.9.0" }), "none");
+    writeFileSync(join(root, "data", "updates", "pending.json"), "{}");
+    assert.equal(announceRelease(root, { notify, running: "1.8.0" }), "none");
+    rmSync(join(root, "data", "updates", "pending.json"));
+    queueRelease(root, "1.10.0");
+    assert.equal(announceRelease(root, { notify, running: "1.8.0" }), "none");
+    rmSync(join(root, "data", "updates", "queued-release.json"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version: "1.9.0" }));
+    assert.equal(announceRelease(root, { notify, running: "1.9.0" }), "sent");
+    assert.match(sent[1].text, /No built release is waiting/);
+    assert.equal(announceRelease(root, { notify, running: "1.9.0" }), "none");
+    assert.ok(isNewer("0.17.10", "0.17.9") && !isNewer("0.17.4", "0.17.4"));
+    assert.match(readFileSync(new URL("../runtime/host.mjs", import.meta.url), "utf8"), /announceRelease\(root,/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
