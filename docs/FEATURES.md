@@ -78,7 +78,7 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 
 **F-50 Self-update.** What: a dev worker (`update_mydot`) builds and stages a release; the app installs when idle and relaunches. Use: ask for a change. Test manual: observe the update status line and the version after relaunch. Automated: `tests\core.test.mjs` (cancelled request cannot stage), self-test `CheckUpdateValidation`.
 
-**F-51 Automatic rollback.** What: watchdog rolls back if the new version is not healthy in 120 s, hangs, or crash-loops, and blocks that version. Use: automatic. Test manual: none recommended on a working install. Automated: `tests\rollback.test.mjs` and `tests\rollback-selftest.ps1` (Scenario 9 guarded by `tests\updater-guard.test.mjs`); self-test `CheckUpdateSafety`.
+**F-51 Automatic rollback.** What: watchdog rolls back if the new version is not healthy in 120 s, hangs, crash-loops, or reports that its supervisor model is unavailable on first start (immediately, with the reason in `status.json` and the rollback notice), and blocks that version. Use: automatic. Test manual: none recommended on a working install. Automated: `tests\rollback.test.mjs` and `tests\rollback-selftest.ps1` (Scenario 9 guarded by `tests\updater-guard.test.mjs`); self-test `CheckUpdateSafety`.
 
 **F-52 Manual rollback.** What: Settings > Roll back to previous version, or `Rollback-MyDot.cmd` when the app will not start. Use: as named. Test manual: `.\Rollback-MyDot.ps1 -List`. Automated: `tests\rollback-selftest.ps1`.
 
