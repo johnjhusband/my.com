@@ -53,6 +53,11 @@ internal static class PrivacySelfTests
         var plain = filter.CleanAsync("A plain sentence.").GetAwaiter().GetResult();
         Expect(plain.Replaced == 0 && plain.Text == "A plain sentence." && plain.Failure == null, "Text without private items must stay unchanged.");
         Expect(filter.Status == PrivacyStatus.Active, "A loaded model must show as active.");
+        var seen = new List<PrivacyCheck>();
+        filter.CheckCompleted += seen.Add;
+        filter.CleanAsync("Mail Ada Lovelace today", "dictation").GetAwaiter().GetResult();
+        Expect(seen.Count == 1 && seen[0].Source == "dictation" && seen[0].Replaced == 1 && !seen[0].Failed && !filter.Busy, "A check must report its source and span count, without text.");
+        Expect(typeof(PrivacyCheck).GetProperties().All(p => p.PropertyType != typeof(string) || p.Name == "Source"), "A check record must hold no text.");
         Expect(PrivacyFilter.Replace("x ada@example.test y", [new PrivateSpan(2, 16, "email", 1f)]) == "x [EMAIL] y", "Replace must use the placeholder of the label.");
         tests.Add("Privacy filter (B3): private items are replaced by placeholders such as [PERSON] and [EMAIL], text without any is unchanged, and a loaded model shows as active.");
     }

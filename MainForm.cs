@@ -373,7 +373,7 @@ internal sealed partial class MainForm : Form
         conversationBar.Controls.Add(latestAnswer); conversationBar.Controls.Add(toggleDetails); conversationBar.Controls.Add(detailsMode); conversationBar.Controls.Add(updateStatus);
         conversationPage.Controls.Add(conversationBar);
         conversation.MouseClick += (_, e) => ConversationClicked(e);
-        tabs.TabPages.Add(conversationPage); tabs.TabPages.Add(workersPage); tabs.TabPages.Add(approvalsPage);
+        tabs.TabPages.Add(conversationPage); tabs.TabPages.Add(workersPage); tabs.TabPages.Add(BuildModelsPage()); tabs.TabPages.Add(approvalsPage);
         var split = new SplitContainer { Dock = DockStyle.Fill, Size = new Size(1060, 270), SplitterDistance = 620, Panel1MinSize = 200, Panel2MinSize = 200 };
         tasks.Columns.Add("Name / Purpose", 400); tasks.Columns.Add("State", 95); tasks.Columns.Add("ID", 65);
         tasks.Resize += (_, _) => FitNameColumn();
@@ -833,7 +833,7 @@ internal sealed partial class MainForm : Form
         {
             var attachments = staged.ToList();
             // Everything the engine will see is cleaned first; a held request stays in the input box.
-            if (await PrivacyGateAsync(text, "this request", attachments) is not { } cleaned) return;
+            if (await PrivacyGateAsync(text, "this request", "typed", attachments) is not { } cleaned) return;
             text = cleaned;
             var pending = history.Queue(text, attachments);
             request.Clear();
@@ -1007,6 +1007,10 @@ internal sealed partial class MainForm : Form
                 approvalsPage.Text = $"Approvals ({decisionControls.Count})";
                 break;
             case "error": Append("Error", message.GetProperty("text").GetString() ?? "Unknown error"); break;
+            case "reply-checked":
+                AddReplyCheck(message.TryGetProperty("rules", out var rules) && rules.ValueKind == JsonValueKind.Array
+                    ? rules.EnumerateArray().Select(r => r.GetString() ?? "").Where(r => r.Length > 0).ToArray() : []);
+                break;
             case "reply-check": Append("Reply check", message.GetProperty("text").GetString() ?? ""); break;
             case "fatal":
                 ready = false; send.Enabled = false;
@@ -1217,7 +1221,7 @@ internal sealed partial class MainForm : Form
         {
             if (text.Trim().Length > 0)
             {
-                var cleaned = await PrivacyGateAsync(text, "this follow-up");
+                var cleaned = await PrivacyGateAsync(text, "this follow-up", "typed");
                 if (cleaned == null) return;
                 text = cleaned;
             }

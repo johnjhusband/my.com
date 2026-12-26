@@ -103,3 +103,6 @@ Architecture: `docs\ARCHITECTURE.md`. Plain-language use: `docs\USER-GUIDE.md`.
 ## Standing rule for contributors
 
 Any change that adds or changes a feature, dependency, model, setting file or setup step must update this list, the architecture guide when structure changes, the user guide when users see it, and `Install-MyDot.ps1`. Write the feature's manual test and name its automated test here.
+
+### F-53 Local models tab
+A tab next to Workers shows the state of the local privacy filter (off, unloaded, loading, loaded idle, loaded working) and, newest first, each privacy check (time, source: typed, dictation, listening, attachment or screenshot, spans replaced, ok or failed) and each supervisor reply checked by the rules checker (pass or the rule ids flagged). It never shows message text or replaced values. Lists keep the last 100 entries.

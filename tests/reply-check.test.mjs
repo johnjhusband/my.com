@@ -47,4 +47,5 @@ test("the log holds rule ids only and the message names them", () => {
 test("the host flags without rewriting", () => {
   const host = readFileSync(new URL("../runtime/host.mjs", import.meta.url), "utf8");
   assert.match(host, /checkSupervisorReply\(reply\?\.text\)[\s\S]*emit\(\{ type: "reply-check"/);
+  assert.match(host, /emit\(\{ type: "reply-checked", rules: broken\.map\(v => v\.id\) \}\)/);
 });

@@ -163,6 +163,7 @@ Original intent: ${request.text}\nExisting task evidence: ${JSON.stringify(evide
 Unfinished workers are automatically reconciled by the host. Completed actions must not be repeated.`
         : request.text, attachments: pastedAttachments(request) }, 3600000);
       const broken = checkSupervisorReply(reply?.text);
+      emit({ type: "reply-checked", rules: broken.map(v => v.id) });
       if (broken.length) { logReplyCheck(join(data, "reply-checks.jsonl"), request.kind, broken); emit({ type: "reply-check", text: describeViolations(broken) }); }
       if (request.kind === "startup" && !contract.complete && !closing)
         emit({ type: "error", text: `Startup contract not applied: the supervisor did not read all of ${contractPath} itself (chunked read to end of file). It may be missing or unreadable.` });

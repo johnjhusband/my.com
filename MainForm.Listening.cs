@@ -336,7 +336,7 @@ internal sealed partial class MainForm
         voice.Stop();
         try
         {
-            if (await PrivacyGateAsync(text, "this spoken request") is not { } cleaned)
+            if (await PrivacyGateAsync(text, "this spoken request", "dictation") is not { } cleaned)
             {
                 OnUi(() => request.Text = ComposerSettings.AppendDictation(request.Text, text));
                 Append(Edition.Current.AssistantName, "I heard a request but held it; the text is in the request box.");
@@ -455,7 +455,7 @@ internal sealed partial class MainForm
                         try
                         {
                             var r = listening.Read(day, start, end, query);
-                            if (await PrivacyGateAsync(r.Text, "the listening transcript") is not { } text)
+                            if (await PrivacyGateAsync(r.Text, "the listening transcript", "listening") is not { } text)
                                 return (object)new { ok = false, error = new { code = "held", message = "The user held the transcript because the private-information filter could not check it." } };
                             return (object)new { ok = true, date = day.ToString("yyyy-MM-dd"), entries = r.Entries, matchedEntries = r.MatchedEntries, truncated = r.Truncated, corruptRecords = r.Corrupt, text };
                         }

@@ -45,6 +45,9 @@ internal static class PrivacyResidency
         loaded && !busy && now - lastUsed >= TimeSpan.FromMinutes(IdleMinutes);
 }
 
+/// <summary>One finished privacy check: when, where the text came from (typed, dictation, listening, attachment, screenshot), how many spans were replaced and whether it failed. Holds no text.</summary>
+internal sealed record PrivacyCheck(DateTimeOffset At, string Source, int Replaced, bool Failed);
+
 /// <summary>
 /// Cleans text on this laptop before it goes to the off-hardware model: the GLiNER PII model finds private items and each is replaced by a placeholder such as [EMAIL].
 /// It never throws to callers: a failed load, crash or timeout comes back as <see cref="PrivacyResult.Failure"/> so the app can hold the message and let the user send it as-is.
@@ -73,6 +76,10 @@ internal sealed class PrivacyFilter : IDisposable
 
     /// <summary>Raised (on any thread) when <see cref="Status"/> may have changed.</summary>
     public event Action? StatusChanged;
+    /// <summary>Raised (on any thread) after each check with its time, source and counts only; never the text or the replaced values.</summary>
+    public event Action<PrivacyCheck>? CheckCompleted;
+    /// <summary>True while the model is checking a text.</summary>
+    public bool Busy => busy;
 
     /// <summary>True when the Settings switch is on.</summary>
     public bool Enabled { get; private set; }
@@ -105,15 +112,21 @@ internal sealed class PrivacyFilter : IDisposable
     }
 
     /// <summary>Replaces each private item in <paramref name="text"/> with a placeholder. Returns the text unchanged when the filter is off or the text is blank.</summary>
-    public async Task<PrivacyResult> CleanAsync(string text)
+    public async Task<PrivacyResult> CleanAsync(string text, string source = "text")
     {
         if (!Enabled || string.IsNullOrWhiteSpace(text)) return new PrivacyResult(text, 0, null);
         try
         {
             var spans = await FindAsync(text);
+            CheckCompleted?.Invoke(new PrivacyCheck(DateTimeOffset.Now, source, spans.Count, false));
             return new PrivacyResult(Replace(text, spans), spans.Count, null);
         }
-        catch (Exception e) { return new PrivacyResult(text, 0, Fail(e)); }
+        catch (Exception e)
+        {
+            var failure = Fail(e);
+            CheckCompleted?.Invoke(new PrivacyCheck(DateTimeOffset.Now, source, 0, true));
+            return new PrivacyResult(text, 0, failure);
+        }
     }
 
     /// <summary>Cleans a plain-text attachment in place (only when something was replaced). Files with other extensions are not checked and return no failure; files over 1 million characters fail.</summary>
@@ -124,7 +137,7 @@ internal sealed class PrivacyFilter : IDisposable
         {
             var text = await File.ReadAllTextAsync(path);
             if (text.Length > MaxFileChars) return new PrivacyResult(text, 0, Fail(new InvalidDataException("The file is too large to check (over 1 million characters).")));
-            var result = await CleanAsync(text);
+            var result = await CleanAsync(text, "attachment");
             if (result.Failure == null && result.Replaced > 0) await File.WriteAllTextAsync(path, result.Text, new UTF8Encoding(false));
             return result;
         }
@@ -134,8 +147,13 @@ internal sealed class PrivacyFilter : IDisposable
     /// <summary>Finds private spans for the screenshot detector (synchronous; call off the UI thread). Throws when the model cannot load or run.</summary>
     public IReadOnlyList<PrivateSpan> Find(string text)
     {
-        try { return FindAsync(text).GetAwaiter().GetResult(); }
-        catch (Exception e) { Fail(e); throw; }
+        try
+        {
+            var spans = FindAsync(text).GetAwaiter().GetResult();
+            CheckCompleted?.Invoke(new PrivacyCheck(DateTimeOffset.Now, "screenshot", spans.Count, false));
+            return spans;
+        }
+        catch (Exception e) { Fail(e); CheckCompleted?.Invoke(new PrivacyCheck(DateTimeOffset.Now, "screenshot", 0, true)); throw; }
     }
 
     /// <summary>Unloads the model when <see cref="PrivacyResidency"/> says it has been idle long enough.</summary>
@@ -184,7 +202,7 @@ internal sealed class PrivacyFilter : IDisposable
         ISpanFinder loaded;
         try { loaded = await Task.Run(Load).WaitAsync(loadTimeout); }
         catch (TimeoutException) { throw new TimeoutException($"The privacy model did not load within {loadTimeout.TotalSeconds:0} seconds."); }
-        var work = Task.Run(() => { lock (gate) { busy = true; try { return loaded.Find(text); } finally { busy = false; lastUsed = DateTimeOffset.UtcNow; } } });
+        var work = Task.Run(() => { lock (gate) { busy = true; StatusChanged?.Invoke(); try { return loaded.Find(text); } finally { busy = false; lastUsed = DateTimeOffset.UtcNow; StatusChanged?.Invoke(); } } });
         try
         {
             var spans = await work.WaitAsync(checkTimeout);

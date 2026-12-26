@@ -19,6 +19,7 @@ internal sealed partial class MainForm
         piiIdle.Tick += (_, _) => piiFilter.UnloadIfIdle(DateTimeOffset.UtcNow);
         piiIdle.Start();
         ApplyPrivacyDetector();
+        InitModelsTab();
         UpdatePrivacyStatus();
     }
 
@@ -56,10 +57,10 @@ internal sealed partial class MainForm
 
     // Replaces private items in the text (and in plain-text attachments) with placeholders. Returns the text to send, or null when the
     // check could not run and the user chose to hold it. Never throws.
-    private async Task<string?> PrivacyGateAsync(string text, string what, IEnumerable<PasteItem>? files = null)
+    private async Task<string?>     PrivacyGateAsync(string text, string what, string source, IEnumerable<PasteItem>? files = null)
     {
         if (!piiFilter.Enabled) return text;
-        var result = await piiFilter.CleanAsync(text);
+            var result = await piiFilter.CleanAsync(text, source);
         var failure = result.Failure;
         foreach (var item in files ?? [])
             if (!item.Reference && item.Kind == "file") failure ??= (await piiFilter.CleanFileAsync(item.Path)).Failure;
