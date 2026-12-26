@@ -183,7 +183,7 @@ internal sealed class GlinerModel : ISpanFinder
                 for (var c = 0; c < Labels.Length; c++)
                 {
                     var score = 1f / (1f + MathF.Exp(-logits[0, i, j, c]));
-                    if (score > Threshold)
+                    if (Plausible(text: words, i, j, Labels[c].Label, score))
                         found.Add(new PrivateSpan(words[i].Index, words[i + j].Index + words[i + j].Length - words[i].Index, Labels[c].Label, score));
                 }
         // Highest score first; a lower-scoring span that overlaps a kept one is dropped.
@@ -192,6 +192,26 @@ internal sealed class GlinerModel : ISpanFinder
             if (!kept.Any(k => k.Start < span.Start + span.Length && span.Start < k.Start + k.Length)) kept.Add(span);
         return [.. kept.OrderBy(k => k.Start)];
     }
+
+    // The model gives low scores to ordinary words ("I" as a person, "status" as a medical condition). A single word is only a private item when it is not a
+    // pronoun or other common word, and the loosely defined labels need a higher score.
+    private static readonly HashSet<string> CommonWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "i", "me", "my", "mine", "myself", "we", "us", "our", "ours", "you", "your", "yours", "he", "him", "his", "she", "her", "hers", "it", "its", "they", "them", "their", "theirs",
+        "this", "that", "these", "those", "who", "whom", "whose", "what", "which", "someone", "somebody", "anyone", "anybody", "everyone", "everybody", "nobody", "one",
+        "the", "a", "an", "and", "or", "but", "not", "no", "yes", "ok", "okay", "hi", "hello", "hey", "thanks", "please", "status", "error", "install", "file", "files", "user", "name", "password", "email", "phone", "address", "token", "key"
+    };
+    private static readonly HashSet<string> SoftLabels = new(StringComparer.Ordinal) { "username", "medical condition", "medication", "person" };
+
+    internal static bool Plausible(string[] wordsOfSpan, string label, float score)
+    {
+        if (score <= Threshold) return false;
+        if (wordsOfSpan.Length == 1 && CommonWords.Contains(wordsOfSpan[0].Trim('\'', '’', '.', ',', ';', ':', '!', '?'))) return false;
+        return !SoftLabels.Contains(label) || score >= (wordsOfSpan.Length == 1 && label != "person" ? 0.5f : 0.4f);
+    }
+
+    private static bool Plausible(Match[] text, int i, int j, string label, float score) =>
+        Plausible(text.Skip(i).Take(j + 1).Select(m => m.Value).ToArray(), label, score);
 
     /// <summary>Releases the ONNX session and its memory.</summary>
     public void Dispose() { session.Dispose(); run.Dispose(); }

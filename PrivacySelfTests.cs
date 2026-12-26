@@ -235,7 +235,16 @@ internal static class PrivacySelfTests
             Expect(result.Replaced >= 3 && result.Text.Contains("[PHONE]") && result.Text.StartsWith("Hi, this is ["), "The real model output is wrong: " + result.Text);
             var clean = filter.CleanAsync("The quarterly report is due on Friday.").GetAwaiter().GetResult();
             Expect(clean.Replaced == 0, "The real model flagged a sentence without private content: " + clean.Text);
+            foreach (var plain in new[] { "I can't read the install status", "I can't read the install status.", "I am checking it. We can't read it. You said he can't.", "Please check that I can see the status, then tell me what it says.", "Yes, I will fix it.", "Call me, I think you know." })
+            {
+                var r = filter.CleanAsync(plain).GetAwaiter().GetResult();
+                Expect(r.Failure == null && r.Text == plain, "The real model replaced ordinary words: " + r.Text);
+            }
+            Expect(filter.CleanAsync("John can't read it").GetAwaiter().GetResult().Text.StartsWith("[PERSON]"), "A real first name must still be replaced.");
         }
-        tests.Add("Privacy filter (B3) real model (GLiNER UINT8 on the CPU, made-up text): a name, a phone number and an email address are removed from the text, a plain sentence is untouched, and the tokenizer matches the reference ids.");
+        Expect(!GlinerModel.Plausible(["I"], "person", 0.9f) && !GlinerModel.Plausible(["he"], "person", 0.49f) && !GlinerModel.Plausible(["status"], "medical condition", 0.31f)
+            && !GlinerModel.Plausible(["Marcus"], "person", 0.3f) && GlinerModel.Plausible(["Marcus"], "person", 0.6f) && GlinerModel.Plausible(["ada.byron@example.test"], "email", 0.31f),
+            "The span plausibility rules are wrong.");
+        tests.Add("Privacy filter (B3) real model (GLiNER UINT8 on the CPU, made-up text): a name, a phone number and an email address are removed from the text, a plain sentence is untouched, the real reported sentences with I/we/you/he/status are left alone while a first name is still replaced, and the tokenizer matches the reference ids.");
     }
 }
